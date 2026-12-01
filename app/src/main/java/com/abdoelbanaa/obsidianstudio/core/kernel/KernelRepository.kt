@@ -517,12 +517,13 @@ class KernelRepository {
             val p = line.split('|')
             if (p.size < 3) return@mapNotNull null
             val id = p[0].toIntOrNull() ?: return@mapNotNull null
+            val type = p[1].trim()
             val tempC = KernelParsers.normalizeThermalTempC(p[2].toLongOrNull())
-            if (tempC <= -40f || tempC > 130f) return@mapNotNull null
+            if (!KernelParsers.isRealTemperatureZone(type, tempC)) return@mapNotNull null
             ThermalZoneInfo(
                 id = id,
                 path = "/sys/class/thermal/thermal_zone$id",
-                type = p[1],
+                type = type,
                 tempC = tempC,
                 policy = p.getOrNull(3).orEmpty().trim(),
                 availablePolicies = p.getOrNull(4).orEmpty().trim().split(Regex("\\s+")).filter { it.isNotBlank() }
@@ -596,12 +597,17 @@ class KernelRepository {
         val banner = RootShell.readFile(KernelPaths.PROC_VERSION).orEmpty()
         val uts = RootShell.readFile(KernelPaths.PROC_OSRELEASE).orEmpty()
         val suVer = RootShell.exec("su -v 2>/dev/null || su -V 2>/dev/null").stdout.trim()
-        val ksuDetected = RootShell.exec("[ -d /data/adb/ksu ] || which ksud >/dev/null 2>&1").success
-        val susfsOut = RootShell.exec("zcat /proc/config.gz 2>/dev/null | grep '^CONFIG_KSU_SUSFS_' | sed 's/=y//'").out
-            .filter { it.isNotBlank() }
+        val kcfg = RootShell.readKernelConfigText()
+        val ksuDetected = RootShell.exec("[ -d /data/adb/ksu ] || [ -x /data/adb/ksud ]").success || kcfg.contains("CONFIG_KSU=y")
+        val susfsOut = kcfg.lineSequence()
+            .filter { it.startsWith("CONFIG_KSU_SUSFS_") && it.endsWith("=y") }
+            .map { it.removeSuffix("=y") }
+            .toList()
         val susfsVer = RootShell.exec("/data/adb/ksu/bin/ksu_susfs show version 2>/dev/null").stdout.trim()
-            .ifBlank { if (susfsOut.isNotEmpty()) "Enabled (${susfsOut.size} features)" else "" }
-        val nomount = RootShell.exec("zcat /proc/config.gz 2>/dev/null | grep -q '^CONFIG_NOMOUNT=y'").success
+            .ifBlank {
+                if (susfsOut.isNotEmpty() || kcfg.contains("CONFIG_KSU_SUSFS=y")) "Enabled (${susfsOut.size} features)" else ""
+            }
+        val nomount = kcfg.contains("CONFIG_NOMOUNT=y")
         val selinux = RootShell.readFile(KernelPaths.SELINUX_ENFORCE)?.trim() != "0"
         val entropy = RootShell.readFile(KernelPaths.ENTROPY_AVAIL)?.toIntOrNull() ?: 0
         val printk = RootShell.readFile(KernelPaths.PRINTK).orEmpty()

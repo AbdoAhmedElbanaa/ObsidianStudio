@@ -58,7 +58,8 @@ class ObsidianMonitorService : Service() {
 
                 // 1. Telemetry logging every 60s when screen on, or 5 min when screen off
                 val sampleGap = if (screenOn) 60_000L else 300_000L
-                if (now - lastSavedSampleMs >= sampleGap) {
+                val latestDbTs = maxOf(lastSavedSampleMs, app.database.getLatestTelemetryTimestampMs())
+                if ((latestDbTs == 0L || now - latestDbTs >= sampleGap) && (snap.batteryPct > 0 || snap.batteryVoltageMv > 0)) {
                     app.database.insertTelemetrySample(
                         TelemetrySample(
                             timestampMs = now,
@@ -74,6 +75,8 @@ class ObsidianMonitorService : Service() {
                         )
                     )
                     lastSavedSampleMs = now
+                } else if (latestDbTs > lastSavedSampleMs) {
+                    lastSavedSampleMs = latestDbTs
                 }
 
                 // 2. Smart Charge Guard (Stop at chargeStopPct or over-temp, resume below chargeResumePct)
@@ -158,10 +161,12 @@ class ObsidianMonitorService : Service() {
         private const val NOTIF_ID = 4140
         fun syncState(context: Context, enabled: Boolean) {
             val intent = Intent(context, ObsidianMonitorService::class.java)
-            if (enabled) {
-                context.startForegroundService(intent)
-            } else {
-                context.stopService(intent)
+            runCatching {
+                if (enabled) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.stopService(intent)
+                }
             }
         }
     }

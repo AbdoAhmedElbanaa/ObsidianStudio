@@ -3,6 +3,7 @@ package com.abdoelbanaa.obsidianstudio.core.kernel
 import com.abdoelbanaa.obsidianstudio.core.model.DmesgLine
 import com.abdoelbanaa.obsidianstudio.core.model.FreqResidency
 import com.abdoelbanaa.obsidianstudio.core.model.PsiMetric
+import com.abdoelbanaa.obsidianstudio.core.model.ThermalZoneInfo
 import com.abdoelbanaa.obsidianstudio.core.model.WakelockEntry
 import kotlin.math.abs
 
@@ -169,6 +170,38 @@ object KernelParsers {
             abs(raw) >= 150L -> raw / 10f
             else -> raw.toFloat()
         }
+    }
+
+    /**
+     * Filters out Qualcomm virtual BCL / current / voltage / trip-level zones such as
+     * pm6150-ibat-lvl0 (mA/level, not degrees C), vbat, bcl, socd, lmh, limits.
+     */
+    fun isRealTemperatureZone(type: String, tempC: Float): Boolean {
+        if (tempC <= 1f || tempC >= 115f) return false
+        val low = type.lowercase()
+        val blockedTokens = listOf(
+            "ibat", "vbat", "bcl", "-lvl", "lvl0", "lvl1", "lvl2",
+            "socd", "lmh", "limits", "volt", "curr", "isense", "vsense"
+        )
+        return blockedTokens.none { low.contains(it) }
+    }
+
+    fun extractGpuTempC(kgslTempC: Float, thermals: List<ThermalZoneInfo>): Float {
+        if (kgslTempC in 5f..115f) return kgslTempC
+        val gpuZone = thermals.firstOrNull {
+            val l = it.type.lowercase()
+            l.contains("gpuss-0") || l.contains("gpuss-1") || l.contains("gpuss") || l.contains("gpu")
+        }
+        return gpuZone?.tempC ?: 0f
+    }
+
+    fun extractSkinTempC(thermals: List<ThermalZoneInfo>, fallbackBatC: Float): Float {
+        val preferred = listOf("quiet-therm", "sdm-skin-therm", "chg-skin-therm", "skin-therm", "xo-therm")
+        for (p in preferred) {
+            val match = thermals.firstOrNull { it.type.lowercase().contains(p) }
+            if (match != null && match.tempC in 10f..80f) return match.tempC
+        }
+        return if (fallbackBatC in 10f..70f) fallbackBatC + 2f else 34f
     }
 
     fun normalizeVoltageMv(raw: Long?): Int {

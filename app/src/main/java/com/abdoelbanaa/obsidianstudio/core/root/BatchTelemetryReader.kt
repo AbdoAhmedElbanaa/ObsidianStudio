@@ -159,17 +159,20 @@ class BatchTelemetryReader {
             val p = line.split('|')
             if (p.size < 3) return@mapNotNull null
             val id = p[0].toIntOrNull() ?: return@mapNotNull null
+            val type = p[1].trim()
             val tempC = KernelParsers.normalizeThermalTempC(p[2].toLongOrNull())
-            if (tempC <= -40f || tempC > 130f) return@mapNotNull null
+            if (!KernelParsers.isRealTemperatureZone(type, tempC)) return@mapNotNull null
             ThermalZoneInfo(
                 id = id,
                 path = "/sys/class/thermal/thermal_zone$id",
-                type = p[1],
+                type = type,
                 tempC = tempC
             )
         }.sortedByDescending { it.tempC }
 
-        val hottest = thermals.firstOrNull { !it.type.contains("bcl", ignoreCase = true) } ?: thermals.firstOrNull()
+        val hottest = thermals.firstOrNull()
+        val kgslRawTemp = KernelParsers.normalizeThermalTempC(gpuMap["temp"]?.toLongOrNull())
+        val realGpuTempC = KernelParsers.extractGpuTempC(kgslRawTemp, thermals)
 
         // Network RX/TX throughput
         val nowMs = SystemClock.elapsedRealtime()
@@ -208,7 +211,7 @@ class BatchTelemetryReader {
             gpuFreqMhz = gpuMhz,
             gpuMaxFreqMhz = gpuMap["max_mhz"]?.toIntOrNull() ?: 825,
             gpuBusyPct = gpuMap["busy"]?.replace("%", "")?.trim()?.toFloatOrNull() ?: 0f,
-            gpuTempC = KernelParsers.normalizeThermalTempC(gpuMap["temp"]?.toLongOrNull()),
+            gpuTempC = realGpuTempC,
             gpuGov = gpuMap["gov"].orEmpty().ifBlank { "msm-adreno-tz" },
             ramTotalMb = mem.totalMb,
             ramUsedMb = mem.usedMb,
@@ -257,11 +260,11 @@ class BatchTelemetryReader {
             echo "ver=$(cat /proc/sys/kernel/osrelease 2>/dev/null)"
             echo "banner=$(cat /proc/version 2>/dev/null)"
             echo "ksu=$( ([ -d /data/adb/ksu ] || [ -e /proc/ksu ] || [ -x /data/adb/ksud ]) && echo 1 || echo 0 )"
-            echo "susfs=$( (zcat /proc/config.gz 2>/dev/null | grep -q 'CONFIG_KSU_SUSFS=y' || [ -e /data/adb/ksu/bin/ksu_susfs ]) && echo 1 || echo 0 )"
-            echo "nomount=$( zcat /proc/config.gz 2>/dev/null | grep -q 'CONFIG_NOMOUNT=y' && echo 1 || echo 0 )"
+            echo "susfs_bin=$( [ -e /data/adb/ksu/bin/ksu_susfs ] && echo 1 || echo 0 )"
         """.trimIndent()
         val res = if (rootOk) RootShell.execRoot(cmd) else RootShell.exec(cmd)
         val kv = parseKeyValues(res.out)
+        val kcfg = RootShell.readKernelConfigText()
         val banner = kv["banner"].orEmpty()
         val osrel = kv["ver"].orEmpty()
         cachedKernelVersion = when {
@@ -271,9 +274,9 @@ class BatchTelemetryReader {
             osrel.isNotBlank() -> osrel
             else -> System.getProperty("os.version").orEmpty()
         }
-        cachedKsu = kv["ksu"] == "1"
-        cachedSusfs = kv["susfs"] == "1"
-        cachedNomount = kv["nomount"] == "1"
+        cachedKsu = kv["ksu"] == "1" || kcfg.contains("CONFIG_KSU=y")
+        cachedSusfs = kv["susfs_bin"] == "1" || kcfg.contains("CONFIG_KSU_SUSFS=y")
+        cachedNomount = kcfg.contains("CONFIG_NOMOUNT=y")
         staticProbedOnce = true
         if (rootOk) staticProbedWithRoot = true
     }

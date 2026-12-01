@@ -164,6 +164,12 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
         return list
     }
 
+    fun getLatestTelemetryTimestampMs(): Long {
+        readableDatabase.rawQuery("SELECT MAX(timestamp_ms) FROM telemetry_samples", null).use { c ->
+            return if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+        }
+    }
+
     fun clearTelemetrySamples() {
         writableDatabase.delete("telemetry_samples", null, null)
     }

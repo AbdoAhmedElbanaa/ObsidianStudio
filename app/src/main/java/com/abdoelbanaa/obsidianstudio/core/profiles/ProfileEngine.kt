@@ -122,8 +122,8 @@ class ProfileEngine(
             id = "stock_obsidian",
             nameEn = "Stock Obsidian",
             nameAr = "افتراضي Obsidian (Schedutil)",
-            descriptionEn = "Clean Obsidian kernel defaults: schedutil on both clusters, balanced thermal & GPU throttling, MGLRU active.",
-            descriptionAr = "الإعدادات الافتراضية النظيفة لكيرنل Obsidian باستخدام schedutil المتوازن وتفعيل MGLRU.",
+            descriptionEn = "Clean Obsidian kernel defaults: schedutil on both clusters, balanced thermal & GPU throttling, stable stock VM.",
+            descriptionAr = "الإعدادات الافتراضية النظيفة لكيرنل Obsidian باستخدام schedutil المتوازن واستقرار الذاكرة الافتراضي.",
             category = "stock",
             isBuiltIn = true,
             knobs = linkedMapOf(
@@ -133,7 +133,6 @@ class ProfileEngine(
                 "${KernelPaths.KGSL_ROOT}/throttling" to "1",
                 "${KernelPaths.KGSL_ROOT}/force_no_nap" to "0",
                 KernelPaths.TCP_CONG to "cubic",
-                KernelPaths.MGLRU_ENABLED to "7",
                 KernelPaths.CPUIDLE_GOV to "menu"
             )
         )

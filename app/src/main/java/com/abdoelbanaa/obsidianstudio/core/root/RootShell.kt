@@ -459,6 +459,40 @@ object RootShell {
         _auditLog.value = emptyList()
     }
 
+    /**
+     * Reads decompressed /proc/config.gz reliably even on Android builds where `zcat` is missing.
+     */
+    suspend fun readKernelConfigText(): String = withContext(Dispatchers.IO) {
+        val cmd = """
+            if [ -r /proc/config.gz ]; then
+                gzip -dc /proc/config.gz 2>/dev/null \
+                    || /data/adb/ksu/bin/busybox zcat /proc/config.gz 2>/dev/null \
+                    || zcat /proc/config.gz 2>/dev/null \
+                    || gunzip -c /proc/config.gz 2>/dev/null
+            fi
+        """.trimIndent()
+        val res = if (_rootGranted.value) execRoot(cmd) else exec(cmd)
+        if (res.out.size > 20) return@withContext res.stdout
+
+        // Pure JVM GZIP fallback via base64 /proc/config.gz
+        val b64Res = if (_rootGranted.value) {
+            execRoot("base64 /proc/config.gz 2>/dev/null | tr -d '\\n'")
+        } else {
+            exec("base64 /proc/config.gz 2>/dev/null | tr -d '\\n'")
+        }
+        val b64 = b64Res.stdout.trim()
+        if (b64.isNotEmpty()) {
+            try {
+                val rawBytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(rawBytes)).bufferedReader().use {
+                    return@withContext it.readText()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        ""
+    }
+
     private fun closeQuietly(shell: Shell?) {
         try {
             shell?.close()

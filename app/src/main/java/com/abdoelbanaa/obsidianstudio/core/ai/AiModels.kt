@@ -82,7 +82,7 @@ data class AiConfig(
     // Heavy Compute / Coding Enhancement Pack
     val computeProfileId: String = "devkit_compile",
     val computeZramCompact: Boolean = true,
-    val computeEnsureMglru: Boolean = true,
+    val computeEnsureMglru: Boolean = false,
     // Predictive Thermal Guard
     val thermalGuardEnabled: Boolean = true,
     val thermalTempTriggerC: Float = 46f,
@@ -151,6 +151,8 @@ data class KernelAiTelemetry(
     val psiIo: Int = 0,
     val tempSocC: Float = 0f,
     val tempBatC: Float = 0f,
+    val tempCpuC: Float = 0f,
+    val tempGpuC: Float = 0f,
     val tempSlopeCPerMin: Float = 0f,
     val touchRate: Int = 0,
     val screenOn: Boolean = true,

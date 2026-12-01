@@ -156,6 +156,7 @@ class ReportGenerator(
             appendLine()
             appendLine("## 6. Obsidian AI Engine Telemetry")
             appendLine("- **Detected Workload:** `${ai.winner.titleEn}` (${ai.confidencePct}%, MLP `${ai.inferenceMicros}us`)")
+            appendLine("- **Thermal Sensors:** Skin `${String.format(Locale.US, "%.1f°C", ai.features.socTempC)}` | Bat `${String.format(Locale.US, "%.1f°C", ai.features.batTempC)}` | CPU Die `${String.format(Locale.US, "%.1f°C", ai.kernelLink.tempCpuC)}` | GPU `${String.format(Locale.US, "%.1f°C", ai.kernelLink.tempGpuC)}` | Slope `${String.format(Locale.US, "%+.1f°C/min", ai.features.tempSlopeCPerMin)}`")
             appendLine("- **Kernel AI Module (`/sys/kernel/obsidian_ai`):** ${if (ai.kernelLink.available) "Linked (${ai.kernelLink.totalInferences} inf, ${ai.kernelLink.totalTransitions} transitions, avg ${ai.kernelLink.avgInferenceUs}us)" else "Userspace Fallback"}")
             if (b.recentAiDecisions.isNotEmpty()) {
                 appendLine("### Recent AI Discoveries & Actions")

@@ -13,6 +13,7 @@ import com.abdoelbanaa.obsidianstudio.ObsidianApplication
 import com.abdoelbanaa.obsidianstudio.R
 import com.abdoelbanaa.obsidianstudio.core.data.AppPreferences
 import com.abdoelbanaa.obsidianstudio.core.data.ObsidianDatabase
+import com.abdoelbanaa.obsidianstudio.core.kernel.KernelParsers
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelPaths
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelRepository
 import com.abdoelbanaa.obsidianstudio.core.model.AppLanguage
@@ -66,9 +67,13 @@ class ObsidianAiRuntime(
         val (fgPkg, fgLabel, isGameCat) = detectForegroundAppContext(now)
         val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-        // Thermal slope fallback when kernel module isn't present
-        val effSocTemp = if (kTel.available && kTel.tempSocC > 5f) kTel.tempSocC else snap.hottestTempC
-        val slopeCPerMin = if (kTel.available) {
+        // Use true chassis/skin thermal zone for AI thermal modeling.
+        // Only trust kTel.tempSocC when the updated Obsidian kernel (which exposes temp_cpu_mc separately)
+        // confirms temp_soc_mc is a genuine skin sensor rather than raw CPU die silicon temperature.
+        val skinFromZones = KernelParsers.extractSkinTempC(snap.topThermals, snap.batteryTempC)
+        val kernelHasSkinSensor = kTel.available && kTel.tempSocC in 10f..85f && kTel.tempCpuC > 5f
+        val effSocTemp = if (kernelHasSkinSensor) kTel.tempSocC else skinFromZones
+        val slopeCPerMin = if (kernelHasSkinSensor) {
             kTel.tempSlopeCPerMin
         } else {
             if (prevTempTimeMs > 0L && now - prevTempTimeMs >= 3000L) {

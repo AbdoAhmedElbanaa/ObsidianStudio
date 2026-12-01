@@ -86,6 +86,8 @@ object KernelAiBridge {
             psiIo = kv["psi_io"]?.toIntOrNull() ?: 0,
             tempSocC = (kv["temp_soc_mc"]?.toIntOrNull() ?: 0) / 1000f,
             tempBatC = (kv["temp_bat_mc"]?.toIntOrNull() ?: 0) / 1000f,
+            tempCpuC = (kv["temp_cpu_mc"]?.toIntOrNull() ?: 0) / 1000f,
+            tempGpuC = (kv["temp_gpu_mc"]?.toIntOrNull() ?: 0) / 1000f,
             tempSlopeCPerMin = (kv["temp_slope_d10"]?.toIntOrNull() ?: 0) / 10f,
             touchRate = kv["touch_rate"]?.toIntOrNull() ?: 0,
             screenOn = kv["screen_on"] != "0",

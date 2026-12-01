@@ -73,6 +73,32 @@ class ObsidianAiUnitTest {
     }
 
     @Test
+    fun neuralModel_doesNotFalseTriggerThermalGuard_onCoolUsbChargingDevice() {
+        val coolChargingFeat = AiFeatureVector(
+            littleLoadPct = 35f,
+            bigLoadPct = 22f,
+            littleFreqPct = 55f,
+            bigFreqPct = 40f,
+            gpuBusyPct = 20f,
+            gpuFreqMhz = 267,
+            socTempC = 36.5f,
+            batTempC = 34.8f,
+            tempSlopeCPerMin = 0.0f,
+            touchRatePerSec = 4f,
+            batteryPct = 68,
+            isCharging = true,
+            isGameCategory = false,
+            isLandscape = false
+        )
+        val (winner, probs) = ObsidianNeuralModel.infer(coolChargingFeat)
+        assertNotEquals(AiWorkloadClass.THERMAL_GUARD, winner)
+        assertTrue(
+            "Expected Thermal Guard probability < 0.08 on cool USB-charging device, got ${probs[AiWorkloadClass.THERMAL_GUARD]}",
+            (probs[AiWorkloadClass.THERMAL_GUARD] ?: 1f) < 0.08f
+        )
+    }
+
+    @Test
     fun scheduleWindow_handlesMidnightWraparoundCorrectly() {
         val night = AiScheduleWindow(enabled = true, startHour = 23, endHour = 7)
         assertTrue(night.isActiveAt(23))

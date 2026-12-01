@@ -1,7 +1,9 @@
 package com.abdoelbanaa.obsidianstudio.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.pm.PackageManager
+import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.abdoelbanaa.obsidianstudio.ObsidianApplication
@@ -111,6 +113,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             if (ok) {
                 KernelAiBridge.syncConfig(prefs.aiConfig.value)
             }
+            syncMonitorService()
             refreshProfilesAndRules()
             refreshReports()
             startPolling()
@@ -120,6 +123,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     fun startPolling() {
         pollingJob?.cancel()
         pollingJob = viewModelScope.launch(Dispatchers.IO) {
+            val pm = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
             while (isActive) {
                 try {
                     val snap = telemetryReader.sample()
@@ -132,6 +136,27 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                             tempsC = (h.tempsC + snap.hottestTempC.coerceAtLeast(snap.batteryTempC)).takeLast(60),
                             netTotalKbps = (h.netTotalKbps + (snap.netRxKbps + snap.netTxKbps)).takeLast(60)
                         )
+                    }
+                    // Persist immediate & periodic session analytics samples (deduplicated with ObsidianMonitorService)
+                    val now = System.currentTimeMillis()
+                    if (snap.batteryPct > 0 || snap.batteryVoltageMv > 0) {
+                        val latestTs = db.getLatestTelemetryTimestampMs()
+                        if (latestTs == 0L || now - latestTs >= 60_000L) {
+                            db.insertTelemetrySample(
+                                TelemetrySample(
+                                    timestampMs = now,
+                                    batteryPct = snap.batteryPct,
+                                    currentMa = snap.batteryCurrentMa,
+                                    voltageMv = snap.batteryVoltageMv,
+                                    tempC = snap.batteryTempC,
+                                    cpuLoadPct = snap.cpuTotalLoadPct,
+                                    gpuBusyPct = snap.gpuBusyPct,
+                                    hottestTempC = snap.hottestTempC,
+                                    screenOn = pm?.isInteractive ?: true,
+                                    charging = snap.batteryStatus.equals("Charging", ignoreCase = true)
+                                )
+                            )
+                        }
                     }
                     // Keep UI live AI brain fresh even when background service is paused
                     aiRuntime.evaluateRealtime(snap, executeDirectives = false)
@@ -454,7 +479,24 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             val snap = telemetryReader.sample()
             val integrity = repo.loadObsidianIntegrity()
             val cpu = repo.loadCpuFullState()
-            val samples = db.getTelemetrySamplesSince(System.currentTimeMillis() - 24L * 3_600_000L)
+            var samples = db.getTelemetrySamplesSince(System.currentTimeMillis() - 24L * 3_600_000L)
+            if (samples.isEmpty() && (snap.batteryPct > 0 || snap.batteryVoltageMv > 0)) {
+                db.insertTelemetrySample(
+                    TelemetrySample(
+                        timestampMs = System.currentTimeMillis(),
+                        batteryPct = snap.batteryPct,
+                        currentMa = snap.batteryCurrentMa,
+                        voltageMv = snap.batteryVoltageMv,
+                        tempC = snap.batteryTempC,
+                        cpuLoadPct = snap.cpuTotalLoadPct,
+                        gpuBusyPct = snap.gpuBusyPct,
+                        hottestTempC = snap.hottestTempC,
+                        screenOn = true,
+                        charging = snap.batteryStatus.equals("Charging", ignoreCase = true)
+                    )
+                )
+                samples = db.getTelemetrySamplesSince(System.currentTimeMillis() - 24L * 3_600_000L)
+            }
             val wakes = repo.loadTopWakelocks()
             val batSum = BatteryAnalyticsEngine.computeSummary(samples, snap.deepSleepPct, wakes)
             val dmesg = repo.loadDmesg(350).filter { it.level == "E" || it.level == "W" }

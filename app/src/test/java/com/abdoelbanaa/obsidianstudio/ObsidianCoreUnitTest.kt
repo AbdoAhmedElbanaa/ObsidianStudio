@@ -5,6 +5,7 @@ import com.abdoelbanaa.obsidianstudio.core.kernel.GovernorMetadata
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelParsers
 import com.abdoelbanaa.obsidianstudio.core.model.KernelProfile
 import com.abdoelbanaa.obsidianstudio.core.model.TelemetrySample
+import com.abdoelbanaa.obsidianstudio.core.model.ThermalZoneInfo
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
@@ -114,5 +115,26 @@ class ObsidianCoreUnitTest {
         )
         val decoded = json.decodeFromString<KernelProfile>(json.encodeToString(profile))
         assertEquals(profile, decoded)
+    }
+
+    @Test
+    fun thermalZoneFiltering_blocksVirtualBclSensors_andResolvesGpuAndSkin() {
+        assertFalse(KernelParsers.isRealTemperatureZone("pm6150-ibat-lvl0", 78.0f))
+        assertFalse(KernelParsers.isRealTemperatureZone("pm6150-vbat-lvl0", 42.0f))
+        assertFalse(KernelParsers.isRealTemperatureZone("bcl-lvl1", 55.0f))
+        assertFalse(KernelParsers.isRealTemperatureZone("socd", 80.0f))
+        assertFalse(KernelParsers.isRealTemperatureZone("cpu-1-0-usr", 0.0f))
+        assertTrue(KernelParsers.isRealTemperatureZone("quiet-therm-usr", 36.4f))
+        assertTrue(KernelParsers.isRealTemperatureZone("gpuss-0-usr", 43.2f))
+        assertTrue(KernelParsers.isRealTemperatureZone("cpu-1-0-usr", 52.0f))
+
+        val zones = listOf(
+            ThermalZoneInfo(12, "/sys/class/thermal/thermal_zone12", "cpu-1-0-usr", 54.5f),
+            ThermalZoneInfo(21, "/sys/class/thermal/thermal_zone21", "gpuss-0-usr", 44.1f),
+            ThermalZoneInfo(40, "/sys/class/thermal/thermal_zone40", "quiet-therm-usr", 36.2f)
+        )
+        assertEquals(44.1f, KernelParsers.extractGpuTempC(0f, zones), 0.01f)
+        assertEquals(48.0f, KernelParsers.extractGpuTempC(48.0f, zones), 0.01f)
+        assertEquals(36.2f, KernelParsers.extractSkinTempC(zones, 34.8f), 0.01f)
     }
 }

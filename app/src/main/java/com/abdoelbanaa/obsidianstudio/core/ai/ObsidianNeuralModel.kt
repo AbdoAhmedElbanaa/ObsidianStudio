@@ -42,12 +42,12 @@ object ObsidianNeuralModel {
         floatArrayOf(-2.0f, -2.0f, -1.1f, -1.1f, -2.0f, -1.0f, -0.6f, 0.0f, 0.0f, -0.3f, -0.2f, -1.5f, 0.5f, -0.2f, -1.2f, -0.2f),
         // H10: Low battery conservation urgent detector (not charging)
         floatArrayOf(-0.2f, -0.2f, 0.0f, 0.0f, -0.3f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 3.2f, -2.2f, -0.4f, 0.0f),
-        // H11: Critical absolute temperature detector
-        floatArrayOf(0.2f, 0.2f, 0.0f, 0.0f, 0.2f, 0.0f, 0.0f, 0.0f, 0.0f, 3.6f, 0.9f, 0.0f, 0.0f, 0.3f, 0.0f, 0.0f),
+        // H11: Critical absolute temperature detector (skin/chassis >= trigger)
+        floatArrayOf(0.1f, 0.1f, 0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f, 3.8f, 0.9f, 0.0f, 0.0f, 0.2f, 0.0f, 0.0f),
         // H12: Rapid thermal rise slope predictor (dT/dt)
-        floatArrayOf(0.2f, 0.3f, 0.0f, 0.0f, 0.3f, 0.0f, 0.0f, 0.0f, 0.0f, 1.7f, 3.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f),
-        // H13: Charging while hot (thermal stress amplifier)
-        floatArrayOf(0.0f, 0.2f, 0.0f, 0.0f, 0.3f, 0.0f, 0.0f, 0.0f, 0.0f, 2.2f, 1.4f, 0.0f, 0.0f, 1.5f, 0.0f, 0.0f),
+        floatArrayOf(0.1f, 0.2f, 0.0f, 0.0f, 0.2f, 0.0f, 0.0f, 0.0f, 0.0f, 1.8f, 3.2f, 0.0f, 0.0f, 0.3f, 0.0f, 0.0f),
+        // H13: Charging while genuinely hot (thermal stress amplifier; silent when cool)
+        floatArrayOf(0.0f, 0.1f, 0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f, 2.8f, 1.4f, 0.0f, 0.0f, 1.1f, 0.0f, 0.0f),
         // H14: High BIG freq + GPU clock gaming confirmation
         floatArrayOf(0.2f, 0.9f, 0.2f, 1.2f, 1.5f, 1.4f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 0.0f, 0.0f, 0.5f, 0.4f),
         // H15: High CPU freq without GPU (DevKit compiler burst)
@@ -72,8 +72,8 @@ object ObsidianNeuralModel {
 
     private val b1: FloatArray = floatArrayOf(
         -0.95f, -0.90f, -0.80f, -0.95f, -0.90f, -0.45f,
-        -0.40f,  0.10f, -0.05f,  1.60f, -1.95f, -2.05f,
-        -1.65f, -1.85f, -1.15f, -0.95f, -0.15f, -0.75f,
+        -0.40f,  0.10f, -0.05f,  1.60f, -1.95f, -2.45f,
+        -2.15f, -2.65f, -1.15f, -0.95f, -0.15f, -0.75f,
          1.30f,  0.40f, -1.25f,  0.25f, -0.40f, -1.45f
     )
 
@@ -100,7 +100,7 @@ object ObsidianNeuralModel {
         -0.25f, // MEDIA
         -0.30f, // HEAVY_COMPUTE
         -0.35f, // GAMING
-        -0.80f  // THERMAL_GUARD
+        -1.10f  // THERMAL_GUARD
     )
 
     fun infer(
@@ -121,9 +121,9 @@ object ObsidianNeuralModel {
         x[6] = (features.psiCpuPct / 100f).coerceIn(0f, 1f)
         x[7] = (features.psiMemPct / 100f).coerceIn(0f, 1f)
         x[8] = (features.psiIoPct / 100f).coerceIn(0f, 1f)
-        // Normalize SoC/Bat thermal relative to configured trigger
-        val effTemp = max(features.socTempC, features.batTempC + 6f)
-        x[9] = ((effTemp - (thermalTempTriggerC - 16f)) / 24f).coerceIn(0f, 1.5f)
+        // Normalize Skin/Bat thermal relative to configured trigger
+        val effTemp = max(features.socTempC, features.batTempC + 4f)
+        x[9] = ((effTemp - (thermalTempTriggerC - 14f)) / 20f).coerceIn(0f, 1.5f)
         x[10] = (features.tempSlopeCPerMin / (thermalSlopeTrigger.coerceAtLeast(0.5f) * 1.4f)).coerceIn(0f, 1.5f)
         x[11] = (features.touchRatePerSec / 30f).coerceIn(0f, 1f)
         // Battery urgency feature ramps sharply below lowBatThresholdPct
