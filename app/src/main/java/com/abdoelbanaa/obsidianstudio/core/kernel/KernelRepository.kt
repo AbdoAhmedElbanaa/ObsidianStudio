@@ -142,30 +142,50 @@ class KernelRepository {
             RootShell.exists(altDir) -> altDir
             else -> return@withContext emptyMap()
         }
-        val entries = RootShell.listDir(targetDir)
+        val qDir = RootShell.shellQuote(targetDir)
+        val res = RootShell.exec(
+            """
+            for f in $qDir/*; do
+                [ -f "${'$'}f" ] || continue
+                name="${'$'}{f##*/}"
+                val=$(cat "${'$'}f" 2>/dev/null | tr '\n' ' ')
+                echo "${'$'}name=${'$'}val"
+            done
+            """.trimIndent()
+        )
         val params = LinkedHashMap<String, String>()
-        for (name in entries) {
-            val v = RootShell.readFile("$targetDir/$name")
-            if (v != null) {
-                params[name] = v
-            } else if (name == "boost") {
-                params[name] = "0"
+        for (line in res.out) {
+            val idx = line.indexOf('=')
+            if (idx > 0) {
+                val k = line.substring(0, idx).trim()
+                val v = line.substring(idx + 1).trim()
+                if (k.isNotEmpty()) {
+                    params[k] = if (v.isEmpty() && k == "boost") "0" else v
+                }
             }
         }
         params
     }
 
     suspend fun setClusterGovernor(policyId: Int, governor: String): Boolean {
+        val pPath = "${KernelPaths.policyDir(policyId)}/scaling_governor"
+        val ok = RootShell.writeNode(pPath, governor, label = "policy$policyId governor")
+        if (ok) return true
         return RootShell.writeNode(
-            "${KernelPaths.policyDir(policyId)}/scaling_governor",
+            "${KernelPaths.CPU_ROOT}/cpu$policyId/cpufreq/scaling_governor",
             governor,
-            label = "policy$policyId governor"
+            label = "cpu$policyId governor"
         )
     }
 
     suspend fun setClusterFreqBounds(policyId: Int, minKhz: Int? = null, maxKhz: Int? = null): Boolean {
         var ok = true
+        val cores = if (policyId == 0) listOf(0, 1, 2, 3, 4, 5) else listOf(6, 7)
         if (maxKhz != null) {
+            if (RootShell.exists(KernelPaths.MSM_PERF_MAX)) {
+                val msmStr = cores.joinToString(" ") { "$it:$maxKhz" }
+                RootShell.writeNode(KernelPaths.MSM_PERF_MAX, msmStr, label = "msm_perf max", recordAudit = false)
+            }
             ok = ok && RootShell.writeNode(
                 "${KernelPaths.policyDir(policyId)}/scaling_max_freq",
                 maxKhz.toString(),
@@ -173,6 +193,10 @@ class KernelRepository {
             )
         }
         if (minKhz != null) {
+            if (RootShell.exists(KernelPaths.MSM_PERF_MIN)) {
+                val msmStr = cores.joinToString(" ") { "$it:$minKhz" }
+                RootShell.writeNode(KernelPaths.MSM_PERF_MIN, msmStr, label = "msm_perf min", recordAudit = false)
+            }
             ok = ok && RootShell.writeNode(
                 "${KernelPaths.policyDir(policyId)}/scaling_min_freq",
                 minKhz.toString(),

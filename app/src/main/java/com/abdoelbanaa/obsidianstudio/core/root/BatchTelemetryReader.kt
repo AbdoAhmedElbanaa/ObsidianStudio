@@ -19,13 +19,19 @@ class BatchTelemetryReader {
     private var cachedKsu: Boolean = false
     private var cachedSusfs: Boolean = false
     private var cachedNomount: Boolean = false
-    private var staticProbed: Boolean = false
+    private var staticProbedWithRoot: Boolean = false
+    private var staticProbedOnce: Boolean = false
+
+    fun invalidateStaticCache() {
+        staticProbedWithRoot = false
+        staticProbedOnce = false
+    }
 
     suspend fun sample(): HardwareSnapshot = withContext(Dispatchers.IO) {
-        val rootOk = RootShell.rootGranted.value || RootShell.probeRoot()
+        val rootOk = RootShell.rootGranted.value || RootShell.probeRoot(forceReconnect = false)
 
-        if (!staticProbed) {
-            probeStaticFlags()
+        if (!staticProbedOnce || (rootOk && !staticProbedWithRoot)) {
+            probeStaticFlags(rootOk)
         }
 
         val script = """
@@ -36,18 +42,21 @@ class BatchTelemetryReader {
                 on=$(cat /sys/devices/system/cpu/cpu${'$'}c/online 2>/dev/null)
                 [ -z "${'$'}on" ] && on=1
                 cur=$(cat /sys/devices/system/cpu/cpu${'$'}c/cpufreq/scaling_cur_freq 2>/dev/null)
-                max=$(cat /sys/devices/system/cpu/cpu${'$'}c/cpufreq/cpuinfo_max_freq 2>/dev/null)
+                [ -z "${'$'}cur" ] && cur=$(cat /sys/devices/system/cpu/cpu${'$'}c/cpufreq/cpuinfo_cur_freq 2>/dev/null)
+                max=$(cat /sys/devices/system/cpu/cpu${'$'}c/cpufreq/scaling_max_freq 2>/dev/null)
+                [ -z "${'$'}max" ] && max=$(cat /sys/devices/system/cpu/cpu${'$'}c/cpufreq/cpuinfo_max_freq 2>/dev/null)
                 echo "${'$'}c:${'$'}on:${'$'}{cur:-0}:${'$'}{max:-0}"
             done
             echo "===GOVS==="
-            echo "p0_gov=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null)"
-            echo "p6_gov=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_governor 2>/dev/null)"
-            echo "p0_cur=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null)"
-            echo "p0_max=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)"
-            echo "p6_cur=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_cur_freq 2>/dev/null)"
-            echo "p6_max=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq 2>/dev/null)"
+            echo "p0_gov=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)"
+            echo "p6_gov=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_governor 2>/dev/null || cat /sys/devices/system/cpu/cpu6/cpufreq/scaling_governor 2>/dev/null)"
+            echo "p0_cur=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null || cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null)"
+            echo "p0_max=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null)"
+            echo "p6_cur=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_cur_freq 2>/dev/null || cat /sys/devices/system/cpu/cpu6/cpufreq/scaling_cur_freq 2>/dev/null)"
+            echo "p6_max=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq 2>/dev/null || cat /sys/devices/system/cpu/cpu6/cpufreq/scaling_max_freq 2>/dev/null)"
             echo "===GPU==="
             echo "mhz=$(cat /sys/class/kgsl/kgsl-3d0/clock_mhz 2>/dev/null)"
+            echo "gpuclk=$(cat /sys/class/kgsl/kgsl-3d0/gpuclk 2>/dev/null)"
             echo "max_mhz=$(cat /sys/class/kgsl/kgsl-3d0/max_clock_mhz 2>/dev/null)"
             echo "busy=$(cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage 2>/dev/null)"
             echo "temp=$(cat /sys/class/kgsl/kgsl-3d0/temp 2>/dev/null)"
@@ -66,10 +75,14 @@ class BatchTelemetryReader {
             echo "===PSI_IO==="
             cat /proc/pressure/io 2>/dev/null
             echo "===BAT==="
-            for k in capacity status health temp voltage_now current_now cycle_count charge_full charge_full_design input_suspend constant_charge_current_max; do
-                echo "${'$'}k=$(cat /sys/class/power_supply/battery/${'$'}k 2>/dev/null)"
+            for k in capacity status health temp voltage_now current_now cycle_count charge_full charge_full_design input_suspend charging_enabled constant_charge_current_max; do
+                val=$(cat /sys/class/power_supply/battery/${'$'}k 2>/dev/null)
+                [ -z "${'$'}val" ] && val=$(cat /sys/class/power_supply/bms/${'$'}k 2>/dev/null)
+                echo "${'$'}k=${'$'}val"
             done
-            echo "usb_type=$(cat /sys/class/power_supply/usb/real_type 2>/dev/null || cat /sys/class/power_supply/usb/type 2>/dev/null)"
+            ut=$(cat /sys/class/power_supply/usb/real_type 2>/dev/null)
+            [ -z "${'$'}ut" ] && ut=$(cat /sys/class/power_supply/usb/type 2>/dev/null)
+            echo "usb_type=${'$'}ut"
             echo "===THERM==="
             for z in /sys/class/thermal/thermal_zone*; do
                 [ -d "${'$'}z" ] || continue
@@ -81,7 +94,7 @@ class BatchTelemetryReader {
             cat /proc/net/dev 2>/dev/null
         """.trimIndent()
 
-        val res = RootShell.exec(script)
+        val res = if (rootOk) RootShell.execRoot(script) else RootShell.exec(script)
         val sections = splitSections(res.out)
 
         // CPU Load
@@ -112,6 +125,8 @@ class BatchTelemetryReader {
 
         val govMap = parseKeyValues(sections["GOVS"].orEmpty())
         val gpuMap = parseKeyValues(sections["GPU"].orEmpty())
+        val gpuMhz = gpuMap["mhz"]?.toIntOrNull()?.takeIf { it > 0 }
+            ?: ((gpuMap["gpuclk"]?.toLongOrNull() ?: 0L) / 1_000_000L).toInt()
         val mem = KernelParsers.parseMemInfo(sections["MEM"].orEmpty())
         val zramMap = parseKeyValues(sections["ZRAM"].orEmpty())
         val zramMm = KernelParsers.parseZramMmStat(zramMap["mm"])
@@ -138,6 +153,7 @@ class BatchTelemetryReader {
             ((chargeFull.toFloat() / chargeDesign.toFloat()) * 100f).coerceIn(0f, 110f)
         } else 0f
         val maxChargeMa = KernelParsers.normalizeCapacityMah(batMap["constant_charge_current_max"]?.toLongOrNull())
+        val suspended = batMap["input_suspend"]?.trim() == "1" || batMap["charging_enabled"]?.trim() == "0"
 
         val thermals = sections["THERM"].orEmpty().mapNotNull { line ->
             val p = line.split('|')
@@ -189,7 +205,7 @@ class BatchTelemetryReader {
             bigCurKhz = govMap["p6_cur"]?.toIntOrNull() ?: (cores.firstOrNull { it.clusterId == 1 }?.curFreqKhz ?: 0),
             bigMaxKhz = govMap["p6_max"]?.toIntOrNull() ?: 2323200,
             cpuTotalLoadPct = totalCpuLoad,
-            gpuFreqMhz = gpuMap["mhz"]?.toIntOrNull() ?: 0,
+            gpuFreqMhz = gpuMhz,
             gpuMaxFreqMhz = gpuMap["max_mhz"]?.toIntOrNull() ?: 825,
             gpuBusyPct = gpuMap["busy"]?.replace("%", "")?.trim()?.toFloatOrNull() ?: 0f,
             gpuTempC = KernelParsers.normalizeThermalTempC(gpuMap["temp"]?.toLongOrNull()),
@@ -220,7 +236,7 @@ class BatchTelemetryReader {
             batteryChargeFullMah = chargeFull,
             batteryDesignMah = chargeDesign,
             batteryHealthPct = batHealthPct,
-            chargingSuspended = batMap["input_suspend"]?.trim() == "1",
+            chargingSuspended = suspended,
             maxChargeCurrentMa = maxChargeMa,
             hottestTempC = hottest?.tempC ?: 0f,
             hottestZoneName = hottest?.type.orEmpty(),
@@ -236,16 +252,15 @@ class BatchTelemetryReader {
         )
     }
 
-    private suspend fun probeStaticFlags() {
-        val res = RootShell.exec(
-            """
+    private suspend fun probeStaticFlags(rootOk: Boolean) {
+        val cmd = """
             echo "ver=$(cat /proc/sys/kernel/osrelease 2>/dev/null)"
             echo "banner=$(cat /proc/version 2>/dev/null)"
-            echo "ksu=$([ -d /data/adb/ksu ] || [ -e /proc/ksu ] || which ksud >/dev/null 2>&1 && echo 1 || echo 0)"
-            echo "susfs=$(zcat /proc/config.gz 2>/dev/null | grep -q 'CONFIG_KSU_SUSFS=y' && echo 1 || ([ -e /data/adb/ksu/bin/ksu_susfs ] && echo 1 || echo 0))"
-            echo "nomount=$(zcat /proc/config.gz 2>/dev/null | grep -q 'CONFIG_NOMOUNT=y' && echo 1 || echo 0)"
-            """.trimIndent()
-        )
+            echo "ksu=$( ([ -d /data/adb/ksu ] || [ -e /proc/ksu ] || [ -x /data/adb/ksud ]) && echo 1 || echo 0 )"
+            echo "susfs=$( (zcat /proc/config.gz 2>/dev/null | grep -q 'CONFIG_KSU_SUSFS=y' || [ -e /data/adb/ksu/bin/ksu_susfs ]) && echo 1 || echo 0 )"
+            echo "nomount=$( zcat /proc/config.gz 2>/dev/null | grep -q 'CONFIG_NOMOUNT=y' && echo 1 || echo 0 )"
+        """.trimIndent()
+        val res = if (rootOk) RootShell.execRoot(cmd) else RootShell.exec(cmd)
         val kv = parseKeyValues(res.out)
         val banner = kv["banner"].orEmpty()
         val osrel = kv["ver"].orEmpty()
@@ -259,7 +274,8 @@ class BatchTelemetryReader {
         cachedKsu = kv["ksu"] == "1"
         cachedSusfs = kv["susfs"] == "1"
         cachedNomount = kv["nomount"] == "1"
-        staticProbed = true
+        staticProbedOnce = true
+        if (rootOk) staticProbedWithRoot = true
     }
 
     private fun splitSections(lines: List<String>): Map<String, List<String>> {

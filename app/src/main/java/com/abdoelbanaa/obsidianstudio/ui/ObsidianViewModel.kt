@@ -11,6 +11,7 @@ import com.abdoelbanaa.obsidianstudio.core.data.UserSettings
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelPaths
 import com.abdoelbanaa.obsidianstudio.core.model.*
 import com.abdoelbanaa.obsidianstudio.core.root.BatchTelemetryReader
+import com.abdoelbanaa.obsidianstudio.core.root.RootDiagnostics
 import com.abdoelbanaa.obsidianstudio.core.root.RootShell
 import com.abdoelbanaa.obsidianstudio.service.ObsidianMonitorService
 import kotlinx.coroutines.*
@@ -38,6 +39,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     val aiLiveState: StateFlow<AiInferenceResult> = app.aiRuntime.liveState
     val aiDecisions: StateFlow<List<AiDecisionEvent>> = app.aiRuntime.decisions
     val aiAppMemories: StateFlow<List<AiAppMemoryEntry>> = app.aiRuntime.appMemories
+    val rootDiagnostics: StateFlow<RootDiagnostics> = RootShell.diagnostics
     val auditLog: StateFlow<List<ChangeAuditEntry>> = RootShell.auditLog
 
     private val telemetryReader = BatchTelemetryReader()
@@ -105,7 +107,10 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
 
     init {
         viewModelScope.launch {
-            RootShell.probeRoot()
+            val ok = RootShell.probeRoot(forceReconnect = true)
+            if (ok) {
+                KernelAiBridge.syncConfig(prefs.aiConfig.value)
+            }
             refreshProfilesAndRules()
             refreshReports()
             startPolling()
@@ -137,9 +142,39 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun onAppResumed() = viewModelScope.launch {
+        if (!RootShell.rootGranted.value) {
+            val ok = RootShell.probeRoot(forceReconnect = true)
+            if (ok) {
+                telemetryReader.invalidateStaticCache()
+                KernelAiBridge.syncConfig(prefs.aiConfig.value)
+                refreshAllSubsystems()
+                notify("Root connected (UID=0 · ${RootShell.diagnostics.value.strategy})")
+            }
+        }
+    }
+
     fun requestRootAgain() = viewModelScope.launch {
-        val ok = RootShell.probeRoot()
-        notify(if (ok) "Root granted (KazeSU/SU active)" else "Root not granted — grant access in KazeSU Manager")
+        val ok = RootShell.probeRoot(forceReconnect = true)
+        if (ok) {
+            telemetryReader.invalidateStaticCache()
+            KernelAiBridge.syncConfig(prefs.aiConfig.value)
+            refreshAllSubsystems()
+            val d = RootShell.diagnostics.value
+            notify("Root active (UID=${d.uid} · ${d.strategy})")
+        } else {
+            notify("Root denied — enable Obsidian Studio in KazeSU Manager, then retry")
+        }
+    }
+
+    private fun refreshAllSubsystems() {
+        refreshCpu()
+        refreshGpu()
+        refreshMemory()
+        refreshDisplayHaptics()
+        refreshStorageNetwork()
+        refreshThermal()
+        refreshIntegrity()
     }
 
     // --- Loaders ---

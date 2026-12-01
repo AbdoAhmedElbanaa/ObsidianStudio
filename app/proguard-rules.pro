@@ -2,6 +2,8 @@
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
 -keep class com.abdoelbanaa.obsidianstudio.core.model.** { *; }
 -keep class com.abdoelbanaa.obsidianstudio.core.data.** { *; }
+-keep class com.abdoelbanaa.obsidianstudio.core.ai.** { *; }
+-keep class com.topjohnwu.superuser.** { *; }
 -keepclassmembers class * {
     @kotlinx.serialization.Serializable <fields>;
 }

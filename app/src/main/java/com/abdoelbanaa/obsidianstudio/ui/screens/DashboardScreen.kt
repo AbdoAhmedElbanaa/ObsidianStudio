@@ -43,7 +43,9 @@ fun DashboardScreen(
     val profiles by vm.profiles.collectAsState()
     val aiLive by vm.aiLiveState.collectAsState()
     val aiCfg by vm.aiConfig.collectAsState()
+    val rootDiag by vm.rootDiagnostics.collectAsState()
     val isAr = LocalIsArabic.current
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     val activeProfile = profiles.firstOrNull { it.id == settings.activeProfileId }
     var showProfileSheet by remember { mutableStateOf(false) }
@@ -124,7 +126,7 @@ fun DashboardScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             StatusPill(
-                                text = if (snap.rootGranted) t("روت مفعّل", "Root Active") else t("بدون روت", "No Root"),
+                                text = if (snap.rootGranted) t("روت UID=0", "Root UID=0") else t("بدون روت", "No Root"),
                                 color = if (snap.rootGranted) ObsidianPalette.Emerald else ObsidianPalette.Coral
                             )
                             if (snap.ksuActive) StatusPill("KazeSU", ObsidianPalette.Amethyst)
@@ -141,23 +143,59 @@ fun DashboardScreen(
                         }
 
                         if (!snap.rootGranted) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(ObsidianPalette.Coral.copy(alpha = 0.14f))
-                                    .clickable { vm.requestRootAgain() }
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = ObsidianPalette.Coral.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, ObsidianPalette.Coral.copy(alpha = 0.4f))
                             ) {
-                                Text(
-                                    text = t(
-                                        "اضغط هنا لطلب صلاحية الروت من KazeSU لتفعيل التحكم الكامل بالعتاد.",
-                                        "Tap here to grant root access in KazeSU Manager for full kernel control."
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = ObsidianPalette.Coral
-                                )
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = t(
+                                            "صلاحية الروت (UID=0) غير مفعّلة بعد — فعّل Obsidian Studio من قائمة Superuser في KazeSU Manager ثم اضغط إعادة الاتصال.",
+                                            "Root (UID=0) not granted yet — enable Obsidian Studio in KazeSU Manager Superuser list, then tap Reconnect."
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ObsidianPalette.Coral
+                                    )
+                                    if (rootDiag.lastError.isNotBlank()) {
+                                        Text(
+                                            text = rootDiag.lastError,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Button(
+                                            onClick = { vm.requestRootAgain() },
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(vertical = 6.dp)
+                                        ) {
+                                            Text(t("إعادة الاتصال (UID=0)", "Reconnect Root"), style = MaterialTheme.typography.labelMedium)
+                                        }
+                                        FilledTonalButton(
+                                            onClick = {
+                                                val pm = context.packageManager
+                                                val mgrPkgs = listOf("com.kazesu.manager", "me.weishu.kernelsu", "com.rifsxd.ksunext", "com.topjohnwu.magisk")
+                                                val launch = mgrPkgs.firstNotNullOfOrNull { pm.getLaunchIntentForPackage(it) }
+                                                if (launch != null) {
+                                                    context.startActivity(launch)
+                                                } else {
+                                                    vm.notify("Open KazeSU Manager manually and grant Obsidian Studio root")
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("KazeSU", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

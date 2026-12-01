@@ -726,6 +726,7 @@ fun ThermalScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
 fun IntegrityAndRawExplorerScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
     LaunchedEffect(Unit) { vm.refreshIntegrity() }
     val info by vm.integrityState.collectAsState()
+    val rootDiag by vm.rootDiagnostics.collectAsState()
     val settings by vm.settings.collectAsState()
     val audit by vm.auditLog.collectAsState()
     val scope = rememberCoroutineScope()
@@ -776,10 +777,19 @@ fun IntegrityAndRawExplorerScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
+                        "Root: UID=${rootDiag.uid} · ${rootDiag.strategy.ifBlank { "none" }} · ${rootDiag.seContext.ifBlank { "unprivileged" }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (rootDiag.granted) ObsidianPalette.Emerald else ObsidianPalette.Coral
+                    )
+                    Text(
                         "Entropy Pool: ${info.entropyAvail} bits · printk: ${info.printkLevel}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Spacer(Modifier.height(6.dp))
+                    FilledTonalButton(onClick = { vm.requestRootAgain() }) {
+                        Text(t("إعادة فحص وتثبيت جلسة الروت (UID=0)", "Reconnect Root Session (UID=0)"))
+                    }
                 }
             }
 

@@ -12,8 +12,9 @@ object KernelAiBridge {
         if (!RootShell.exists("$ROOT/state")) {
             return@withContext KernelAiTelemetry(available = false)
         }
-        val res = RootShell.exec(
-            """
+        val res = if (RootShell.rootGranted.value) {
+            RootShell.execRoot(
+                """
             echo "===CFG==="
             echo "enabled=$(cat $ROOT/enabled 2>/dev/null)"
             echo "mode=$(cat $ROOT/mode 2>/dev/null)"
@@ -27,8 +28,27 @@ object KernelAiBridge {
             cat $ROOT/features 2>/dev/null
             echo "===STATS==="
             cat $ROOT/stats 2>/dev/null
-            """.trimIndent()
-        )
+                """.trimIndent()
+            )
+        } else {
+            RootShell.exec(
+                """
+            echo "===CFG==="
+            echo "enabled=$(cat $ROOT/enabled 2>/dev/null)"
+            echo "mode=$(cat $ROOT/mode 2>/dev/null)"
+            echo "interval=$(cat $ROOT/sample_interval_ms 2>/dev/null)"
+            echo "hyst=$(cat $ROOT/hysteresis_ms 2>/dev/null)"
+            echo "override=$(cat $ROOT/override_class 2>/dev/null)"
+            echo "weights=$(cat $ROOT/weights 2>/dev/null)"
+            echo "===STATE==="
+            cat $ROOT/state 2>/dev/null
+            echo "===FEAT==="
+            cat $ROOT/features 2>/dev/null
+            echo "===STATS==="
+            cat $ROOT/stats 2>/dev/null
+                """.trimIndent()
+            )
+        }
         val kv = LinkedHashMap<String, String>()
         for (line in res.out) {
             val idx = line.indexOf('=')
