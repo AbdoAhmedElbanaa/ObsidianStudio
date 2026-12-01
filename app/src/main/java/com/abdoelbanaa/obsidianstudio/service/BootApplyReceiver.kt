@@ -8,6 +8,7 @@ import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.abdoelbanaa.obsidianstudio.ObsidianApplication
 import com.abdoelbanaa.obsidianstudio.R
+import com.abdoelbanaa.obsidianstudio.core.root.RootShell
 import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -28,26 +29,37 @@ class BootApplyReceiver : BroadcastReceiver() {
 
         val cfg = app.preferences.settings.value
         val aiCfg = app.preferences.aiConfig.value
+        val vibCfg = app.preferences.vibrationConfig.value
+        val dispCfg = app.preferences.displayConfig.value
+
         if (cfg.monitorServiceEnabled || cfg.chargeGuardEnabled || cfg.perAppEnabled || aiCfg.enabled) {
             ObsidianMonitorService.syncState(context, true)
         }
 
-        if (!cfg.applyOnBoot) return
+        val shouldApplyProfile = cfg.applyOnBoot
+        val shouldApplyVibration = vibCfg.hasCustomSaved && vibCfg.applyOnBoot
+        val shouldApplyDisplay = dispCfg.hasCustomSaved && dispCfg.applyOnBoot
 
-        // Boot-Loop Safety Guard: if previous boot attempt never reached 60s stability, abort & disable
-        if (app.preferences.isBootAttemptPending()) {
+        if (!shouldApplyProfile && !shouldApplyVibration && !shouldApplyDisplay) return
+
+        // Boot-Loop Safety Guard for CPU/kernel profile apply
+        var applyProfileSafe = shouldApplyProfile
+        if (applyProfileSafe && app.preferences.isBootAttemptPending()) {
             app.preferences.setBootAttemptPending(false)
             app.preferences.update { it.copy(applyOnBoot = false, bootLoopGuardTripped = true) }
-            notifyBoot(context, "Boot-Loop Guard Triggered", "Apply-on-Boot disabled automatically for safety.", false)
-            return
+            notifyBoot(context, "Boot-Loop Guard Triggered", "Profile Apply-on-Boot disabled automatically for safety.", false)
+            applyProfileSafe = false
+            if (!shouldApplyVibration && !shouldApplyDisplay) return
         }
 
         val pending = goAsync()
         cancelled.set(false)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val delaySec = cfg.bootDelaySeconds.coerceIn(5, 60)
-                notifyBoot(context, "Obsidian Apply-on-Boot", "Applying profile in ${delaySec}s — tap Cancel to abort.", true)
+                val delaySec = if (applyProfileSafe) cfg.bootDelaySeconds.coerceIn(5, 60) else 5
+                if (applyProfileSafe) {
+                    notifyBoot(context, "Obsidian Apply-on-Boot", "Applying settings in ${delaySec}s — tap Cancel to abort.", true)
+                }
                 delay(delaySec * 1000L)
 
                 if (cancelled.get()) {
@@ -55,16 +67,43 @@ class BootApplyReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
-                app.preferences.setBootAttemptPending(true)
-                val profile = app.profileEngine.findById(cfg.activeProfileId)
-                if (profile != null) {
-                    val (applied, _) = app.profileEngine.applyProfile(profile)
-                    notifyBoot(context, "Obsidian Profile Applied", "${profile.nameEn} ($applied knobs applied).", false)
+                RootShell.probeRoot(forceReconnect = true)
+                val summaryParts = mutableListOf<String>()
+
+                if (shouldApplyVibration) {
+                    val vibRes = app.kernelRepository.applyVibrationConfig(
+                        config = vibCfg,
+                        includeSystem = true,
+                        recordAudit = true
+                    )
+                    if (vibRes.ok) {
+                        summaryParts.add("Vibration (${vibRes.hwApplied} hw)")
+                    }
                 }
 
-                // Clear bootloop sentinel after 60s of stable operation
-                delay(60_000L)
-                app.preferences.setBootAttemptPending(false)
+                if (shouldApplyDisplay) {
+                    val (dispApplied, _) = app.kernelRepository.applyDisplayConfig(dispCfg)
+                    if (dispApplied > 0) {
+                        summaryParts.add("Display ($dispApplied knobs)")
+                    }
+                }
+
+                if (applyProfileSafe) {
+                    app.preferences.setBootAttemptPending(true)
+                    val profile = app.profileEngine.findById(cfg.activeProfileId)
+                    if (profile != null) {
+                        val (applied, _) = app.profileEngine.applyProfile(profile)
+                        summaryParts.add("${profile.nameEn} ($applied)")
+                    }
+                    if (summaryParts.isNotEmpty()) {
+                        notifyBoot(context, "Obsidian Settings Applied", summaryParts.joinToString(" · "), false)
+                    }
+                    // Clear bootloop sentinel after 60s of stable operation
+                    delay(60_000L)
+                    app.preferences.setBootAttemptPending(false)
+                } else if (summaryParts.isNotEmpty()) {
+                    notifyBoot(context, "Obsidian Settings Restored", summaryParts.joinToString(" · "), false)
+                }
             } catch (_: Throwable) {
             } finally {
                 pending.finish()

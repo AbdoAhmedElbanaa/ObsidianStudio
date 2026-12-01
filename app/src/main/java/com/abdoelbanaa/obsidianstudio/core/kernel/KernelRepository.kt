@@ -546,12 +546,12 @@ class KernelRepository {
         RootShell.execBest("sync && echo $level > /proc/sys/vm/drop_caches").success
     }
 
-    // --- 4. Display (KCAL & Anti-Flicker) + Haptics (AW8624) (1 single roundtrip!) ---
+    // --- 4A. Display (KCAL & Anti-Flicker) (1 single roundtrip!) ---
 
-    suspend fun loadDisplayHapticsState(): DisplayHapticsState = withContext(Dispatchers.IO) {
+    suspend fun loadDisplayState(): DisplayState = withContext(Dispatchers.IO) {
         val script = """
             rd() { V=""; [ -r "${'$'}1" ] && read -r V < "${'$'}1" 2>/dev/null; }
-            echo "===DH==="
+            echo "===DISP==="
             echo "kcal_ok=$( [ -d ${KernelPaths.KCAL_ROOT} ] && echo 1 || echo 0 )"
             if [ -d ${KernelPaths.KCAL_ROOT} ]; then
                 for k in kcal kcal_enable kcal_min kcal_sat kcal_val kcal_cont kcal_hue; do
@@ -580,29 +580,17 @@ class KernelRepository {
                     break
                 fi
             done
-            for h in ${KernelPaths.HAPTIC_CANDIDATES.joinToString(" ")}; do
-                if [ -e "${'$'}h/gain" ] || [ -e "${'$'}h/ulevel" ] || [ -e "${'$'}h/activate" ]; then
-                    echo "hap_path=${'$'}h"
-                    rd "${'$'}h/gain"; echo "hap_gain=${'$'}V"
-                    rd "${'$'}h/ulevel"; echo "hap_ulevel=${'$'}V"
-                    rd "${'$'}h/f0"; echo "hap_f0=${'$'}V"
-                    rd "${'$'}h/lra_resistance"; echo "hap_lra=${'$'}V"
-                    rd "${'$'}h/ram_vbat_comp"; echo "hap_vbat=${'$'}V"
-                    break
-                fi
-            done
         """.trimIndent()
 
         val res = RootShell.execBest(script)
         val sections = splitSections(res.out)
-        val kv = parseKv(sections["DH"].orEmpty())
+        val kv = parseKv(sections["DISP"].orEmpty())
 
         val kcalSupported = kv["kcal_ok"] == "1"
         val rgbParts = kv["kcal"].orEmpty().split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }
         val afSupported = kv["af_ok"] == "1"
-        val hapticDir = kv["hap_path"].orEmpty()
 
-        DisplayHapticsState(
+        DisplayState(
             kcalSupported = kcalSupported,
             kcalEnabled = if (kcalSupported) kv["kcal_enable"]?.trim() != "0" else false,
             kcalRed = rgbParts.getOrNull(0) ?: 256,
@@ -620,21 +608,358 @@ class KernelRepository {
             antiFlickerStatus = if (afSupported) kv["af_status"].orEmpty() else "",
             panelInfo = kv["panel"].orEmpty(),
             brightness = kv["bl"]?.toIntOrNull() ?: 0,
-            maxBrightness = kv["bl_max"]?.toIntOrNull() ?: 4095,
-            hapticSupported = hapticDir.isNotEmpty(),
-            hapticPath = hapticDir,
-            hapticGain = kv["hap_gain"].orEmpty(),
-            hapticUlevel = kv["hap_ulevel"].orEmpty(),
-            hapticF0 = kv["hap_f0"].orEmpty(),
-            hapticLraResistance = kv["hap_lra"].orEmpty(),
-            hapticVbatComp = kv["hap_vbat"].orEmpty()
+            maxBrightness = kv["bl_max"]?.toIntOrNull() ?: 4095
         )
     }
 
-    suspend fun triggerHapticTest(hapticPath: String, durationMs: Int): Boolean = withContext(Dispatchers.IO) {
-        if (hapticPath.isBlank()) return@withContext false
-        val q = RootShell.shellQuote(hapticPath)
-        RootShell.execBest("echo $durationMs > $q/duration && echo 1 > $q/activate").success
+    suspend fun applyDisplayConfig(config: DisplayConfig): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val knobs = linkedMapOf<String, String>()
+        if (RootShell.exists(KernelPaths.KCAL_ROOT)) {
+            val root = KernelPaths.KCAL_ROOT
+            knobs["$root/kcal_enable"] = if (config.kcalEnabled) "1" else "0"
+            knobs["$root/kcal"] = "${config.kcalRed.coerceIn(20, 256)} ${config.kcalGreen.coerceIn(20, 256)} ${config.kcalBlue.coerceIn(20, 256)}"
+            knobs["$root/kcal_min"] = config.kcalMin.coerceIn(20, 200).toString()
+            knobs["$root/kcal_sat"] = config.kcalSat.coerceIn(128, 383).toString()
+            knobs["$root/kcal_val"] = config.kcalVal.coerceIn(128, 383).toString()
+            knobs["$root/kcal_cont"] = config.kcalCont.coerceIn(128, 383).toString()
+            knobs["$root/kcal_hue"] = config.kcalHue.coerceIn(0, 1536).toString()
+        }
+        if (RootShell.exists(KernelPaths.ANTI_FLICKER_ROOT)) {
+            val af = KernelPaths.ANTI_FLICKER_ROOT
+            knobs["$af/dc"] = if (config.antiFlickerDc > 0) "1" else "0"
+            if (config.antiFlickerMode >= 0) knobs["$af/mode"] = config.antiFlickerMode.toString()
+            if (config.antiFlickerThreshold > 0) knobs["$af/threshold"] = config.antiFlickerThreshold.toString()
+        }
+        if (knobs.isEmpty()) return@withContext 0 to 0
+        RootShell.writeBatch(knobs, recordAudit = true)
+    }
+
+    // --- 4B. Vibration & AW8624 Linear Haptics (Non-destructive 1-roundtrip read & verified write!) ---
+
+    private fun hapticDiscoveryShellFn(): String = """
+        HAP=""
+        for h in ${KernelPaths.HAPTIC_AW8624_GLOBS.joinToString(" ")}; do
+            if [ -d "${'$'}h" ] && { [ -e "${'$'}h/ulevel" ] || [ -e "${'$'}h/gain" ]; }; then
+                HAP="${'$'}h"
+                break
+            fi
+        done
+        if [ -z "${'$'}HAP" ]; then
+            for h in ${KernelPaths.HAPTIC_FALLBACK_CANDIDATES.joinToString(" ")}; do
+                if [ -d "${'$'}h" ] && { [ -e "${'$'}h/gain" ] || [ -e "${'$'}h/ulevel" ] || [ -e "${'$'}h/activate" ] || [ -e "${'$'}h/vmax_mv" ]; }; then
+                    HAP="${'$'}h"
+                    break
+                fi
+            done
+        fi
+    """.trimIndent()
+
+    suspend fun resolveHapticPath(): String = withContext(Dispatchers.IO) {
+        val script = """
+            ${hapticDiscoveryShellFn()}
+            echo "${'$'}HAP"
+        """.trimIndent()
+        RootShell.execBest(script).out.firstOrNull { it.startsWith("/") }?.trim().orEmpty()
+    }
+
+    /**
+     * Reads ALL safe, non-destructive AW8624 sysfs nodes + Android Settings.System vibration keys.
+     * Deliberately NEVER reads `f0`, `cali`, `lra_resistance`, or `vbat_monitor` automatically
+     * because those trigger physical motor pulses / ADC diagnostics in aw8624.c.
+     */
+    suspend fun loadVibrationState(): VibrationState = withContext(Dispatchers.IO) {
+        val sysKeys = listOf(
+            "vibrate_on",
+            "haptic_feedback_enabled",
+            "keyboard_vibration_enabled",
+            "ring_vibration_intensity",
+            "notification_vibration_intensity",
+            "haptic_feedback_intensity",
+            "alarm_vibration_intensity",
+            "media_vibration_intensity",
+            "keyboard_vibration_intensity"
+        )
+        val script = """
+            rd() { V=""; [ -r "${'$'}1" ] && read -r V < "${'$'}1" 2>/dev/null; }
+            ${hapticDiscoveryShellFn()}
+            echo "===VIB==="
+            echo "path=${'$'}HAP"
+            if [ -n "${'$'}HAP" ]; then
+                for node in ulevel gain ram_vbat_comp cont_drv cont_num_brk prctmode index activate_mode cont_td cont_zc_thr cont f0_save osc_save recover; do
+                    echo "has_${'$'}node=$( [ -e "${'$'}HAP/${'$'}node" ] && echo 1 || echo 0 )"
+                done
+                rd "${'$'}HAP/ulevel"; echo "ulevel=${'$'}V"
+                rd "${'$'}HAP/gain"; echo "gain=${'$'}V"
+                rd "${'$'}HAP/ram_vbat_comp"; echo "ram_vbat_comp=${'$'}V"
+                rd "${'$'}HAP/cont_num_brk"; echo "cont_num_brk=${'$'}V"
+                rd "${'$'}HAP/prctmode"; echo "prctmode=${'$'}V"
+                rd "${'$'}HAP/index"; echo "index=${'$'}V"
+                rd "${'$'}HAP/activate_mode"; echo "activate_mode=${'$'}V"
+                rd "${'$'}HAP/cont_td"; echo "cont_td=${'$'}V"
+                rd "${'$'}HAP/cont_zc_thr"; echo "cont_zc_thr=${'$'}V"
+                rd "${'$'}HAP/cont"; echo "cont=${'$'}V"
+                rd "${'$'}HAP/f0_save"; echo "f0_save=${'$'}V"
+                rd "${'$'}HAP/osc_save"; echo "osc_save=${'$'}V"
+                rd "${'$'}HAP/recover"; echo "recover=${'$'}V"
+                echo "===CONT_DRV==="
+                [ -r "${'$'}HAP/cont_drv" ] && cat "${'$'}HAP/cont_drv" 2>/dev/null
+            fi
+            echo "===SYSVIB==="
+            for k in ${sysKeys.joinToString(" ")}; do
+                sv=$(settings get system "${'$'}k" 2>/dev/null)
+                echo "${'$'}k=${'$'}sv"
+            done
+        """.trimIndent()
+
+        val res = RootShell.execBest(script)
+        val sections = splitSections(res.out)
+        val kv = parseKv(sections["VIB"].orEmpty())
+        val sysKv = parseKv(sections["SYSVIB"].orEmpty())
+        val path = kv["path"].orEmpty()
+
+        val (drvLvl, drvLvlOv) = KernelParsers.parseAw8624ContDrv(sections["CONT_DRV"].orEmpty())
+
+        fun parseSysBool(key: String, default: Boolean): Boolean {
+            val raw = sysKv[key]?.trim().orEmpty()
+            if (raw.isEmpty() || raw.equals("null", ignoreCase = true)) return default
+            return raw != "0"
+        }
+
+        fun parseSysInt(key: String, default: Int): Int {
+            val raw = sysKv[key]?.trim().orEmpty()
+            if (raw.isEmpty() || raw.equals("null", ignoreCase = true)) return default
+            return KernelParsers.clampIntensity(raw.toIntOrNull() ?: default)
+        }
+
+        val sysState = SystemVibrationState(
+            vibrateOn = parseSysBool("vibrate_on", true),
+            hapticFeedbackEnabled = parseSysBool("haptic_feedback_enabled", true),
+            keyboardVibrationEnabled = parseSysBool("keyboard_vibration_enabled", true),
+            ringIntensity = parseSysInt("ring_vibration_intensity", 2),
+            notificationIntensity = parseSysInt("notification_vibration_intensity", 2),
+            hapticIntensity = parseSysInt("haptic_feedback_intensity", 2),
+            alarmIntensity = parseSysInt("alarm_vibration_intensity", 2),
+            mediaIntensity = parseSysInt("media_vibration_intensity", 2),
+            keyboardIntensity = parseSysInt("keyboard_vibration_intensity", 2)
+        )
+
+        val prctRaw = KernelParsers.parseAw8624KeyValueInt(kv["prctmode"], 0)
+        val tdRaw = kv["cont_td"].orEmpty().substringAfterLast('=').trim()
+        val zcRaw = kv["cont_zc_thr"].orEmpty().substringAfterLast('=').trim()
+
+        VibrationState(
+            supported = path.isNotEmpty(),
+            path = path,
+            isAw8624 = path.contains("aw8624", ignoreCase = true) || kv["has_ulevel"] == "1",
+            hasUlevel = kv["has_ulevel"] == "1",
+            ulevel = KernelParsers.clampUlevel(KernelParsers.parseHexOrDecInt(kv["ulevel"], 128)),
+            hasGain = kv["has_gain"] == "1",
+            gain = KernelParsers.clampGain(KernelParsers.parseHexOrDecInt(kv["gain"], 128)),
+            hasRamVbatComp = kv["has_ram_vbat_comp"] == "1",
+            ramVbatComp = KernelParsers.parseAw8624KeyValueInt(kv["ram_vbat_comp"], 0) != 0,
+            hasContDrv = kv["has_cont_drv"] == "1",
+            contDrvLvl = KernelParsers.clampContDrv(drvLvl),
+            contDrvLvlOv = KernelParsers.clampContDrv(drvLvlOv),
+            hasContNumBrk = kv["has_cont_num_brk"] == "1",
+            contNumBrk = KernelParsers.clampBrakeCycles(KernelParsers.parseAw8624KeyValueInt(kv["cont_num_brk"], 3)),
+            hasPrctMode = kv["has_prctmode"] == "1",
+            motorProtectEnabled = prctRaw != 0,
+            hasIndex = kv["has_index"] == "1",
+            waveformIndex = KernelParsers.parseAw8624KeyValueInt(kv["index"], 1).coerceIn(1, 10),
+            hasActivateMode = kv["has_activate_mode"] == "1",
+            activateMode = KernelParsers.parseAw8624KeyValueInt(kv["activate_mode"], 0).coerceIn(0, 3),
+            contTdHex = tdRaw,
+            contZcThrHex = zcRaw,
+            contF0Hz = KernelParsers.parseAw8624F0Hz(kv["cont"]),
+            f0SaveHex = kv["f0_save"].orEmpty().trim(),
+            oscSaveHex = kv["osc_save"].orEmpty().trim(),
+            recoverAttempts = KernelParsers.parseAw8624RecoverAttempts(kv["recover"]),
+            system = sysState
+        )
+    }
+
+    data class VibrationApplyResult(
+        val hapticPath: String,
+        val hwApplied: Int,
+        val hwFailed: Int,
+        val systemApplied: Boolean
+    ) {
+        val ok: Boolean get() = hwApplied > 0 || systemApplied
+    }
+
+    /**
+     * Applies full VibrationConfig (AW8624 kernel sysfs + optional Android System settings) in a
+     * verified batch, always clamping to exact kernel bounds and writing `ulevel` last so
+     * AW8624_REG_DATDBG immediately reflects `ulevel * gain / 128`.
+     */
+    suspend fun applyVibrationConfig(
+        config: VibrationConfig,
+        knownPath: String = "",
+        includeSystem: Boolean = true,
+        recordAudit: Boolean = true
+    ): VibrationApplyResult = withContext(Dispatchers.IO) {
+        val path = knownPath.ifBlank { resolveHapticPath() }
+        var hwApplied = 0
+        var hwFailed = 0
+
+        if (path.isNotBlank()) {
+            val presentScript = """
+                for n in activate_mode index cont_drv cont_num_brk ram_vbat_comp prctmode gain ulevel; do
+                    [ -e ${RootShell.shellQuote(path)}/${'$'}n ] && echo "${'$'}n"
+                done
+            """.trimIndent()
+            val present = RootShell.execBest(presentScript).out.map { it.trim() }.toSet()
+
+            val knobs = linkedMapOf<String, String>()
+            if ("activate_mode" in present) knobs["$path/activate_mode"] = config.activateMode.coerceIn(0, 3).toString()
+            if ("index" in present) knobs["$path/index"] = config.waveformIndex.coerceIn(1, 10).toString()
+            if ("cont_drv" in present) {
+                val lvl = KernelParsers.clampContDrv(config.contDrvLvl)
+                val ov = KernelParsers.clampContDrv(config.contDrvLvlOv)
+                knobs["$path/cont_drv"] = "$lvl $ov"
+            }
+            if ("cont_num_brk" in present) knobs["$path/cont_num_brk"] = KernelParsers.clampBrakeCycles(config.contNumBrk).toString()
+            if ("ram_vbat_comp" in present) knobs["$path/ram_vbat_comp"] = if (config.ramVbatComp) "1" else "0"
+            if ("prctmode" in present) knobs["$path/prctmode"] = if (config.motorProtectEnabled) "1 0" else "0 0"
+            if ("gain" in present) knobs["$path/gain"] = KernelParsers.clampGain(config.gain).toString()
+            // Write ulevel LAST so aw8624_ulevel_store recomputes DATDBG with final gain & ulevel
+            if ("ulevel" in present) knobs["$path/ulevel"] = KernelParsers.clampUlevel(config.ulevel).toString()
+
+            if (knobs.isNotEmpty()) {
+                val (a, f) = RootShell.writeBatch(knobs, recordAudit = recordAudit)
+                hwApplied = a
+                hwFailed = f
+            }
+        }
+
+        var sysOk = false
+        if (includeSystem) {
+            sysOk = applySystemVibrationSettings(config.system)
+        }
+
+        VibrationApplyResult(
+            hapticPath = path,
+            hwApplied = hwApplied,
+            hwFailed = hwFailed,
+            systemApplied = sysOk
+        )
+    }
+
+    suspend fun setSystemVibrationSetting(key: String, value: Int): Boolean = withContext(Dispatchers.IO) {
+        val safeKey = key.replace(Regex("[^a-zA-Z0-9_]"), "")
+        if (safeKey.isEmpty()) return@withContext false
+        RootShell.execRoot("settings put system $safeKey $value").success
+    }
+
+    suspend fun applySystemVibrationSettings(sys: SystemVibrationState): Boolean = withContext(Dispatchers.IO) {
+        val script = """
+            settings put system vibrate_on ${if (sys.vibrateOn) 1 else 0}
+            settings put system haptic_feedback_enabled ${if (sys.hapticFeedbackEnabled) 1 else 0}
+            settings put system keyboard_vibration_enabled ${if (sys.keyboardVibrationEnabled) 1 else 0}
+            settings put system ring_vibration_intensity ${KernelParsers.clampIntensity(sys.ringIntensity)}
+            settings put system notification_vibration_intensity ${KernelParsers.clampIntensity(sys.notificationIntensity)}
+            settings put system haptic_feedback_intensity ${KernelParsers.clampIntensity(sys.hapticIntensity)}
+            settings put system alarm_vibration_intensity ${KernelParsers.clampIntensity(sys.alarmIntensity)}
+            settings put system media_vibration_intensity ${KernelParsers.clampIntensity(sys.mediaIntensity)}
+            settings put system keyboard_vibration_intensity ${KernelParsers.clampIntensity(sys.keyboardIntensity)}
+        """.trimIndent()
+        RootShell.execRoot(script).success
+    }
+
+    /**
+     * Ultra-lightweight, zero-vibration drift check used on resume & monitor service.
+     * Returns true if live kernel values match the saved VibrationConfig.
+     */
+    suspend fun isVibrationSyncedWithKernel(config: VibrationConfig, knownPath: String = ""): Boolean =
+        withContext(Dispatchers.IO) {
+            val path = knownPath.ifBlank { resolveHapticPath() }
+            if (path.isBlank()) return@withContext true
+            val q = RootShell.shellQuote(path)
+            val script = """
+                rd() { V=""; [ -r "${'$'}1" ] && read -r V < "${'$'}1" 2>/dev/null; }
+                rd $q/ulevel; echo "ulevel=${'$'}V"
+                rd $q/gain; echo "gain=${'$'}V"
+                rd $q/ram_vbat_comp; echo "vbat=${'$'}V"
+            """.trimIndent()
+            val kv = parseKv(RootShell.execBest(script).out)
+            val liveUlevel = kv["ulevel"]?.takeIf { it.isNotBlank() }?.let { KernelParsers.parseHexOrDecInt(it, -1) }
+            val liveGain = kv["gain"]?.takeIf { it.isNotBlank() }?.let { KernelParsers.parseHexOrDecInt(it, -1) }
+            val liveVbat = kv["vbat"]?.takeIf { it.isNotBlank() }?.let { KernelParsers.parseAw8624KeyValueInt(it, -1) != 0 }
+            val uOk = liveUlevel == null || liveUlevel == KernelParsers.clampUlevel(config.ulevel)
+            val gOk = liveGain == null || liveGain == KernelParsers.clampGain(config.gain)
+            val vOk = liveVbat == null || liveVbat == config.ramVbatComp
+            uOk && gOk && vOk
+        }
+
+    /**
+     * Hardware timed vibration test. Prefers AW8624 `activate_test` which properly switches to
+     * RAM_LOOP_MODE and honors `gain`, `ulevel`, and `ram_vbat_comp` for the requested duration.
+     */
+    suspend fun triggerHardwareHapticTest(hapticPath: String, durationMs: Int): Boolean = withContext(Dispatchers.IO) {
+        val path = hapticPath.ifBlank { resolveHapticPath() }
+        if (path.isBlank()) return@withContext false
+        val ms = durationMs.coerceIn(10, 600)
+        val q = RootShell.shellQuote(path)
+        val cmd = """
+            if [ -e $q/activate_test ]; then
+                echo $ms > $q/activate_test
+            else
+                echo $ms > $q/duration && echo 1 > $q/activate
+            fi
+        """.trimIndent()
+        RootShell.execRoot(cmd).success
+    }
+
+    data class VibrationDiagOutput(
+        val success: Boolean,
+        val measuredF0Hz: Float? = null,
+        val measuredLraOhm: Float? = null,
+        val measuredVbatMv: Int? = null,
+        val rawOutput: String = ""
+    )
+
+    /**
+     * Runs an explicit on-demand AW8624 hardware diagnostic or calibration, and immediately
+     * re-applies the user's saved gain/ulevel/cont_drv so chip registers never stay clobbered.
+     */
+    suspend fun runVibrationDiagnostic(
+        hapticPath: String,
+        type: VibrationDiagType,
+        restoreConfig: VibrationConfig? = null
+    ): VibrationDiagOutput = withContext(Dispatchers.IO) {
+        val path = hapticPath.ifBlank { resolveHapticPath() }
+        if (path.isBlank()) return@withContext VibrationDiagOutput(false, rawOutput = "Haptic node not found")
+        val q = RootShell.shellQuote(path)
+        val out = when (type) {
+            VibrationDiagType.MEASURE_F0 -> {
+                val res = RootShell.execRoot("cat $q/f0 2>/dev/null")
+                val raw = res.stdout.trim()
+                VibrationDiagOutput(res.success && raw.isNotEmpty(), measuredF0Hz = KernelParsers.parseAw8624F0Hz(raw), rawOutput = raw)
+            }
+            VibrationDiagType.CALIBRATE_F0 -> {
+                val res = RootShell.execRoot("echo 1 > $q/cali && cat $q/f0_save 2>/dev/null")
+                val raw = res.stdout.trim()
+                VibrationDiagOutput(res.success, rawOutput = raw)
+            }
+            VibrationDiagType.MEASURE_LRA -> {
+                val res = RootShell.execRoot("cat $q/lra_resistance 2>/dev/null")
+                val raw = res.stdout.trim()
+                VibrationDiagOutput(res.success && raw.isNotEmpty(), measuredLraOhm = KernelParsers.parseAw8624LraOhm(raw), rawOutput = raw)
+            }
+            VibrationDiagType.MEASURE_VBAT -> {
+                val res = RootShell.execRoot("cat $q/vbat_monitor 2>/dev/null")
+                val raw = res.stdout.trim()
+                VibrationDiagOutput(res.success && raw.isNotEmpty(), measuredVbatMv = KernelParsers.parseAw8624VbatMv(raw), rawOutput = raw)
+            }
+            VibrationDiagType.RESET_RECOVERY -> {
+                val res = RootShell.execRoot("echo 1 > $q/recover")
+                VibrationDiagOutput(res.success, rawOutput = "Recovery counter reset")
+            }
+        }
+        if (restoreConfig != null && restoreConfig.hasCustomSaved && type != VibrationDiagType.RESET_RECOVERY) {
+            applyVibrationConfig(restoreConfig, knownPath = path, includeSystem = false, recordAudit = false)
+        }
+        out
     }
 
     // --- 5. Storage / I/O / F2FS + Network / TCP / WireGuard (1 single roundtrip!) ---
@@ -961,6 +1286,13 @@ class KernelRepository {
         val extra = RootShell.readMultiple(fixedPaths)
         for (p in fixedPaths) {
             extra[p]?.let { map[p] = it }
+        }
+        val vib = loadVibrationState()
+        if (vib.supported && vib.path.isNotBlank()) {
+            if (vib.hasContNumBrk) map["${vib.path}/cont_num_brk"] = vib.contNumBrk.toString()
+            if (vib.hasRamVbatComp) map["${vib.path}/ram_vbat_comp"] = if (vib.ramVbatComp) "1" else "0"
+            if (vib.hasGain) map["${vib.path}/gain"] = vib.gain.toString()
+            if (vib.hasUlevel) map["${vib.path}/ulevel"] = vib.ulevel.toString()
         }
         map
     }

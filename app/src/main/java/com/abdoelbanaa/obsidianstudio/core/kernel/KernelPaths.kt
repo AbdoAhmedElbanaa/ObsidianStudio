@@ -50,15 +50,19 @@ object KernelPaths {
         "/sys/class/backlight/wled:backlight"
     )
 
-    // AW8624 Haptics
-    val HAPTIC_CANDIDATES = listOf(
-        "/sys/class/leds/vibrator",
-        "/sys/bus/i2c/drivers/aw8624_haptic/3-005a",
-        "/sys/bus/i2c/drivers/aw8624_haptic/2-005a",
-        "/sys/bus/i2c/drivers/aw8624_haptic/1-005a",
-        "/sys/bus/i2c/drivers/aw8624_haptic/0-005a",
-        "/sys/devices/platform/soc/a8c000.i2c/i2c-3/3-005a"
+    // AW8624 Haptics (miatoll qupv3_se4_i2c @ 0x5a) & Generic Vibrator Fallbacks
+    const val AW8624_DRIVER_DIR = "/sys/bus/i2c/drivers/aw8624_haptic"
+    val HAPTIC_AW8624_GLOBS = listOf(
+        "$AW8624_DRIVER_DIR/*-005a",
+        "$AW8624_DRIVER_DIR/*",
+        "/sys/devices/platform/soc/890000.i2c/i2c-*/*-005a",
+        "/sys/devices/platform/soc/a8c000.i2c/i2c-*/*-005a"
     )
+    val HAPTIC_FALLBACK_CANDIDATES = listOf(
+        "/sys/class/qcom-haptics",
+        "/sys/class/leds/vibrator"
+    )
+    val HAPTIC_CANDIDATES = HAPTIC_AW8624_GLOBS + HAPTIC_FALLBACK_CANDIDATES
 
     // Storage & F2FS
     val BLOCK_CANDIDATES = listOf("sda", "sde", "sdb", "sdc", "mmcblk0")

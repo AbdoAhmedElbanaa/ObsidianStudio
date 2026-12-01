@@ -314,27 +314,29 @@ fun MemoryZramScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
 }
 
 // ============================================================================
-// 3. DISPLAY (KCAL & ANTI-FLICKER) + AW8624 HAPTICS
+// 3. DISPLAY (STANDALONE KCAL & ANTI-FLICKER / DC DIMMING)
 // ============================================================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DisplayHapticsScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
-    LaunchedEffect(Unit) { vm.refreshDisplayHaptics() }
-    val dh by vm.displayHaptics.collectAsState()
+fun DisplayScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
+    LaunchedEffect(Unit) { vm.refreshDisplay() }
+    val disp by vm.displayState.collectAsState()
+    val dispCfg by vm.displayConfig.collectAsState()
 
-    var r by remember(dh.kcalRed) { mutableIntStateOf(dh.kcalRed) }
-    var g by remember(dh.kcalGreen) { mutableIntStateOf(dh.kcalGreen) }
-    var b by remember(dh.kcalBlue) { mutableIntStateOf(dh.kcalBlue) }
-    var sat by remember(dh.kcalSat) { mutableIntStateOf(dh.kcalSat) }
-    var vVal by remember(dh.kcalVal) { mutableIntStateOf(dh.kcalVal) }
-    var cont by remember(dh.kcalCont) { mutableIntStateOf(dh.kcalCont) }
-    var hue by remember(dh.kcalHue) { mutableIntStateOf(dh.kcalHue) }
+    var r by remember(disp.kcalRed) { mutableIntStateOf(disp.kcalRed) }
+    var g by remember(disp.kcalGreen) { mutableIntStateOf(disp.kcalGreen) }
+    var b by remember(disp.kcalBlue) { mutableIntStateOf(disp.kcalBlue) }
+    var kMin by remember(disp.kcalMin) { mutableIntStateOf(disp.kcalMin) }
+    var sat by remember(disp.kcalSat) { mutableIntStateOf(disp.kcalSat) }
+    var vVal by remember(disp.kcalVal) { mutableIntStateOf(disp.kcalVal) }
+    var cont by remember(disp.kcalCont) { mutableIntStateOf(disp.kcalCont) }
+    var hue by remember(disp.kcalHue) { mutableIntStateOf(disp.kcalHue) }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text(t("الشاشة KCAL والاهتزاز AW8624", "Display KCAL & AW8624 Haptics"), fontWeight = FontWeight.Bold) },
+            title = { Text(t("الشاشة والألوان (KCAL)", "Display & KCAL Studio"), fontWeight = FontWeight.Bold) },
             navigationIcon = { TextButton(onClick = onBack) { Text(t("رجوع", "Back")) } },
-            actions = { TextButton(onClick = { vm.refreshDisplayHaptics() }) { Text(t("تحديث", "Refresh")) } }
+            actions = { TextButton(onClick = { vm.refreshDisplay() }) { Text(t("تحديث", "Refresh")) } }
         )
 
         LazyColumn(
@@ -347,7 +349,7 @@ fun DisplayHapticsScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                 ObsidianCard {
                     SectionHeader(
                         title = t("معايرة ألوان الشاشة (KCAL)", "KCAL Color Calibration"),
-                        subtitle = if (dh.kcalSupported) "/sys/devices/platform/kcal_ctrl.0" else t("غير مدعوم على هذا الجهاز", "KCAL node not found"),
+                        subtitle = if (disp.kcalSupported) "/sys/devices/platform/kcal_ctrl.0" else t("غير مدعوم على هذا الجهاز", "KCAL node not found"),
                         icon = ObsidianIcons.Display,
                         accent = ObsidianPalette.Emerald
                     )
@@ -360,37 +362,40 @@ fun DisplayHapticsScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        AssistChip(onClick = { vm.applyKcalPreset(256, 256, 256, 255, 255, 255, 0) }, label = { Text(t("افتراضي", "Stock")) })
-                        AssistChip(onClick = { vm.applyKcalPreset(256, 252, 248, 285, 258, 265, 0) }, label = { Text(t("حيوي AMOLED", "Vivid")) })
-                        AssistChip(onClick = { vm.applyKcalPreset(250, 248, 240, 265, 255, 260, 0) }, label = { Text(t("سينما D65", "Cinema")) })
-                        AssistChip(onClick = { vm.applyKcalPreset(256, 224, 185, 248, 250, 252, 0) }, label = { Text(t("ليلي دافئ", "Warm Night")) })
-                        AssistChip(onClick = { vm.applyKcalPreset(246, 252, 256, 270, 255, 260, 0) }, label = { Text(t("بارد حاد", "Crisp Cool")) })
+                        AssistChip(onClick = { vm.applyKcalPreset(256, 256, 256, 255, 255, 255, 0, 35) }, label = { Text(t("افتراضي", "Stock")) })
+                        AssistChip(onClick = { vm.applyKcalPreset(256, 252, 248, 285, 258, 265, 0, 35) }, label = { Text(t("حيوي AMOLED", "Vivid")) })
+                        AssistChip(onClick = { vm.applyKcalPreset(250, 248, 240, 265, 255, 260, 0, 35) }, label = { Text(t("سينما D65", "Cinema")) })
+                        AssistChip(onClick = { vm.applyKcalPreset(256, 224, 185, 248, 250, 252, 0, 35) }, label = { Text(t("ليلي دافئ", "Warm Night")) })
+                        AssistChip(onClick = { vm.applyKcalPreset(246, 252, 256, 270, 255, 260, 0, 35) }, label = { Text(t("بارد حاد", "Crisp Cool")) })
                     }
 
-                    ToggleSettingRow(t("تفعيل KCAL", "Enable KCAL"), "kcal_enable", dh.kcalEnabled, { on ->
-                        vm.writeKernelNode("${KernelPaths.KCAL_ROOT}/kcal_enable", if (on) "1" else "0", "KCAL Enable") { vm.refreshDisplayHaptics() }
+                    ToggleSettingRow(t("تفعيل KCAL", "Enable KCAL"), "kcal_enable", disp.kcalEnabled, { on ->
+                        vm.setKcalEnabled(on)
                     })
 
                     SliderSettingRow(t("الأحمر (Red)", "Red"), "", r.toFloat(), 35f..256f, "$r", {
-                        r = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, dh.kcalMin)
+                        r = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, kMin)
                     })
                     SliderSettingRow(t("الأخضر (Green)", "Green"), "", g.toFloat(), 35f..256f, "$g", {
-                        g = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, dh.kcalMin)
+                        g = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, kMin)
                     })
                     SliderSettingRow(t("الأزرق (Blue)", "Blue"), "", b.toFloat(), 35f..256f, "$b", {
-                        b = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, dh.kcalMin)
+                        b = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, kMin)
                     })
-                    SliderSettingRow(t("التشبع (Saturation)", "Saturation"), "", sat.toFloat(), 224f..383f, "$sat", {
-                        sat = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, dh.kcalMin)
+                    SliderSettingRow(t("أدنى قيمة لونية (Min RGB)", "Minimum RGB Floor"), "kcal_min", kMin.toFloat(), 20f..200f, "$kMin", {
+                        kMin = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, kMin)
+                    })
+                    SliderSettingRow(t("التشبع (Saturation)", "Saturation"), "", sat.toFloat(), 128f..383f, "$sat", {
+                        sat = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, kMin)
                     })
                     SliderSettingRow(t("السطوع اللوني (Value)", "Value"), "", vVal.toFloat(), 128f..383f, "$vVal", {
-                        vVal = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, dh.kcalMin)
+                        vVal = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, kMin)
                     })
                     SliderSettingRow(t("التباين (Contrast)", "Contrast"), "", cont.toFloat(), 128f..383f, "$cont", {
-                        cont = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, dh.kcalMin)
+                        cont = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, kMin)
                     })
                     SliderSettingRow(t("الدرجة اللونية (Hue)", "Hue"), "", hue.toFloat(), 0f..1536f, "$hue", {
-                        hue = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, dh.kcalMin)
+                        hue = it.roundToInt(); vm.applyKcalPreset(r, g, b, sat, vVal, cont, hue, kMin)
                     })
                 }
             }
@@ -400,30 +405,26 @@ fun DisplayHapticsScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                 ObsidianCard {
                     SectionHeader(
                         title = t("مانع الوميض (Anti-Flicker / DC Dimming)", "Anti-Flicker & Panel Telemetry"),
-                        subtitle = dh.panelInfo.ifBlank { "Backlight ${dh.brightness} / ${dh.maxBrightness}" },
+                        subtitle = disp.panelInfo.ifBlank { "Backlight ${disp.brightness} / ${disp.maxBrightness}" },
                         icon = ObsidianIcons.Display,
                         accent = ObsidianPalette.Cyan
                     )
-                    if (dh.antiFlickerSupported) {
+                    if (disp.antiFlickerSupported) {
                         ToggleSettingRow(
                             title = t("تفعيل DC Dimming", "Enable DC Dimming"),
-                            subtitle = "anti_flicker/dc · ${dh.antiFlickerStatus}",
-                            checked = dh.antiFlickerDc > 0,
-                            onCheckedChange = { on ->
-                                vm.writeKernelNode("${KernelPaths.ANTI_FLICKER_ROOT}/dc", if (on) "1" else "0", "Anti-Flicker DC") {
-                                    vm.refreshDisplayHaptics()
-                                }
-                            }
+                            subtitle = "anti_flicker/dc · ${disp.antiFlickerStatus}",
+                            checked = disp.antiFlickerDc > 0,
+                            onCheckedChange = { on -> vm.setAntiFlickerDc(on) }
                         )
-                        EditableValueRow("anti_flicker/mode", t("وضع مانع الوميض", "Anti-flicker hardware mode"), dh.antiFlickerMode.toString()) {
-                            vm.writeKernelNode("${KernelPaths.ANTI_FLICKER_ROOT}/mode", it, "Anti-Flicker Mode") { vm.refreshDisplayHaptics() }
+                        EditableValueRow("anti_flicker/mode", t("وضع مانع الوميض", "Anti-flicker hardware mode"), disp.antiFlickerMode.toString()) { raw ->
+                            raw.toIntOrNull()?.let { vm.setAntiFlickerMode(it) }
                         }
-                        EditableValueRow("anti_flicker/threshold", t("عتبة التفعيل", "Brightness activation threshold"), dh.antiFlickerThreshold.toString()) {
-                            vm.writeKernelNode("${KernelPaths.ANTI_FLICKER_ROOT}/threshold", it, "Anti-Flicker Threshold") { vm.refreshDisplayHaptics() }
+                        EditableValueRow("anti_flicker/threshold", t("عتبة التفعيل", "Brightness activation threshold"), disp.antiFlickerThreshold.toString()) { raw ->
+                            raw.toIntOrNull()?.let { vm.setAntiFlickerThreshold(it) }
                         }
                     } else {
                         Text(
-                            t("عقدة anti_flicker غير ظاهرة، السطوع الحالي: ${dh.brightness}/${dh.maxBrightness}", "anti_flicker node not exposed; Backlight: ${dh.brightness}/${dh.maxBrightness}"),
+                            t("عقدة anti_flicker غير ظاهرة، السطوع الحالي: ${disp.brightness}/${disp.maxBrightness}", "anti_flicker node not exposed; Backlight: ${disp.brightness}/${disp.maxBrightness}"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -431,38 +432,28 @@ fun DisplayHapticsScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                 }
             }
 
-            // AW8624 Haptics
+            // Optional Display Persistence
             item {
                 ObsidianCard {
                     SectionHeader(
-                        title = t("محرك الاهتزاز AW8624 Haptics", "AW8624 Linear Haptics"),
-                        subtitle = if (dh.hapticSupported) dh.hapticPath else t("لم يتم العثور على عقدة الاهتزاز", "Haptic sysfs node not detected"),
-                        icon = ObsidianIcons.Haptics,
-                        accent = ObsidianPalette.Amethyst
+                        title = t("حفظ إعدادات الشاشة عند الإقلاع", "Display Boot Persistence"),
+                        subtitle = t("اختياري ومغلق افتراضياً لعدم التعارض مع XiaomiParts", "Optional (OFF by default to avoid conflicting with XiaomiParts)"),
+                        icon = ObsidianIcons.Shield,
+                        accent = ObsidianPalette.Emerald
                     )
-                    if (dh.hapticSupported) {
-                        Spacer(Modifier.height(8.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MiniKpiBox("F0 Freq", dh.hapticF0.ifBlank { "—" }, accent = ObsidianPalette.Cyan, modifier = Modifier.weight(1f))
-                            MiniKpiBox("LRA Ohm", dh.hapticLraResistance.ifBlank { "—" }, accent = ObsidianPalette.Emerald, modifier = Modifier.weight(1f))
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        if (dh.hapticGain.isNotBlank()) {
-                            EditableValueRow(t("قوة الاهتزاز (gain)", "Haptic Gain (hex/dec)"), "${dh.hapticPath}/gain", dh.hapticGain) {
-                                vm.writeKernelNode("${dh.hapticPath}/gain", it, "Haptic gain") { vm.refreshDisplayHaptics() }
-                            }
-                        }
-                        if (dh.hapticUlevel.isNotBlank()) {
-                            EditableValueRow(t("مستوى المستخدم (ulevel)", "Haptic User Level"), "${dh.hapticPath}/ulevel", dh.hapticUlevel) {
-                                vm.writeKernelNode("${dh.hapticPath}/ulevel", it, "Haptic ulevel") { vm.refreshDisplayHaptics() }
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = { vm.testHaptic(18) }, modifier = Modifier.weight(1f)) { Text(t("نقرة خفيفة", "Light Tap")) }
-                            FilledTonalButton(onClick = { vm.testHaptic(45) }, modifier = Modifier.weight(1f)) { Text(t("متوسطة", "Medium")) }
-                            Button(onClick = { vm.testHaptic(110) }, modifier = Modifier.weight(1f)) { Text(t("قوية", "Heavy")) }
-                        }
+                    Spacer(Modifier.height(6.dp))
+                    ToggleSettingRow(
+                        title = t("تطبيق الشاشة تلقائياً عند إعادة التشغيل", "Apply Display Settings on Boot"),
+                        subtitle = if (dispCfg.hasCustomSaved) t("إعدادات KCAL/DC محفوظة وجاهزة", "Saved KCAL/DC snapshot ready") else t("سيتم حفظ القيم الحالية عند التفعيل", "Captures current display values when enabled"),
+                        checked = dispCfg.applyOnBoot,
+                        onCheckedChange = { vm.setDisplayApplyOnBoot(it) }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    FilledTonalButton(
+                        onClick = { vm.saveAndApplyDisplayNow() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(t("حفظ وتطبيق إعدادات الشاشة الآن", "Save & Apply Display Settings Now"))
                     }
                 }
             }

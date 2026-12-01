@@ -239,7 +239,7 @@ data class MemoryZramState(
 )
 
 @Serializable
-data class DisplayHapticsState(
+data class DisplayState(
     val kcalSupported: Boolean = false,
     val kcalEnabled: Boolean = true,
     val kcalRed: Int = 256,
@@ -257,15 +257,230 @@ data class DisplayHapticsState(
     val antiFlickerStatus: String = "",
     val panelInfo: String = "",
     val brightness: Int = 0,
-    val maxBrightness: Int = 4095,
-    val hapticSupported: Boolean = false,
-    val hapticPath: String = "",
-    val hapticGain: String = "",
-    val hapticUlevel: String = "",
-    val hapticF0: String = "",
-    val hapticLraResistance: String = "",
-    val hapticVbatComp: String = ""
+    val maxBrightness: Int = 4095
 )
+
+@Serializable
+data class DisplayConfig(
+    val hasCustomSaved: Boolean = false,
+    val savedAtMs: Long = 0L,
+    val applyOnBoot: Boolean = false,
+    val kcalEnabled: Boolean = true,
+    val kcalRed: Int = 256,
+    val kcalGreen: Int = 256,
+    val kcalBlue: Int = 256,
+    val kcalMin: Int = 35,
+    val kcalSat: Int = 255,
+    val kcalVal: Int = 255,
+    val kcalCont: Int = 255,
+    val kcalHue: Int = 0,
+    val antiFlickerDc: Int = 0,
+    val antiFlickerMode: Int = 0,
+    val antiFlickerThreshold: Int = 0
+)
+
+@Serializable
+data class SystemVibrationState(
+    val vibrateOn: Boolean = true,
+    val hapticFeedbackEnabled: Boolean = true,
+    val keyboardVibrationEnabled: Boolean = true,
+    val ringIntensity: Int = 2,
+    val notificationIntensity: Int = 2,
+    val hapticIntensity: Int = 2,
+    val alarmIntensity: Int = 2,
+    val mediaIntensity: Int = 2,
+    val keyboardIntensity: Int = 2
+)
+
+@Serializable
+data class VibrationState(
+    val supported: Boolean = false,
+    val path: String = "",
+    val isAw8624: Boolean = false,
+    val hasUlevel: Boolean = false,
+    val ulevel: Int = 128,
+    val hasGain: Boolean = false,
+    val gain: Int = 128,
+    val hasRamVbatComp: Boolean = false,
+    val ramVbatComp: Boolean = false,
+    val hasContDrv: Boolean = false,
+    val contDrvLvl: Int = 100,
+    val contDrvLvlOv: Int = 105,
+    val hasContNumBrk: Boolean = false,
+    val contNumBrk: Int = 3,
+    val hasPrctMode: Boolean = false,
+    val motorProtectEnabled: Boolean = false,
+    val hasIndex: Boolean = false,
+    val waveformIndex: Int = 1,
+    val hasActivateMode: Boolean = false,
+    val activateMode: Int = 0,
+    val contTdHex: String = "",
+    val contZcThrHex: String = "",
+    val contF0Hz: Float? = null,
+    val f0SaveHex: String = "",
+    val oscSaveHex: String = "",
+    val recoverAttempts: Int = 0,
+    val measuredF0Hz: Float? = null,
+    val measuredLraOhm: Float? = null,
+    val measuredVbatMv: Int? = null,
+    val system: SystemVibrationState = SystemVibrationState()
+)
+
+@Serializable
+data class VibrationConfig(
+    val hasCustomSaved: Boolean = false,
+    val savedAtMs: Long = 0L,
+    val applyOnBoot: Boolean = true,
+    val autoReapplyOnDrift: Boolean = true,
+    val activePresetId: String = "stock_balanced",
+    val ulevel: Int = 128,
+    val gain: Int = 128,
+    val ramVbatComp: Boolean = true,
+    val contDrvLvl: Int = 100,
+    val contDrvLvlOv: Int = 105,
+    val contNumBrk: Int = 3,
+    val motorProtectEnabled: Boolean = false,
+    val waveformIndex: Int = 1,
+    val activateMode: Int = 0,
+    val system: SystemVibrationState = SystemVibrationState()
+)
+
+@Serializable
+data class VibrationPreset(
+    val id: String,
+    val nameAr: String,
+    val nameEn: String,
+    val descAr: String,
+    val descEn: String,
+    val isBuiltIn: Boolean = false,
+    val ulevel: Int = 128,
+    val gain: Int = 128,
+    val ramVbatComp: Boolean = true,
+    val contDrvLvl: Int = 100,
+    val contDrvLvlOv: Int = 105,
+    val contNumBrk: Int = 3,
+    val motorProtectEnabled: Boolean = false,
+    val waveformIndex: Int = 1,
+    val activateMode: Int = 0,
+    val system: SystemVibrationState = SystemVibrationState()
+) {
+    companion object {
+        val BUILT_IN: List<VibrationPreset> = listOf(
+            VibrationPreset(
+                id = "stock_balanced",
+                nameAr = "افتراضي متوازن",
+                nameEn = "Stock Balanced",
+                descAr = "إعدادات مصنع miatoll المتوازنة لقوة نقر طبيعية وثابتة",
+                descEn = "Clean miatoll AW8624 defaults with balanced crispness and voltage comp",
+                isBuiltIn = true,
+                ulevel = 128,
+                gain = 128,
+                ramVbatComp = true,
+                contDrvLvl = 100,
+                contDrvLvlOv = 105,
+                contNumBrk = 3,
+                motorProtectEnabled = false,
+                system = SystemVibrationState(true, true, true, 2, 2, 2, 2, 2, 2)
+            ),
+            VibrationPreset(
+                id = "crisp_snappy",
+                nameAr = "حاد وسريع",
+                nameEn = "Crisp & Snappy",
+                descAr = "فرملة قوية لتوقف فوري ونقرات لوحة مفاتيح حادة ودقيقة",
+                descEn = "Tight auto-braking (6 cycles) for ultra-crisp, zero-ringing taps",
+                isBuiltIn = true,
+                ulevel = 115,
+                gain = 148,
+                ramVbatComp = true,
+                contDrvLvl = 110,
+                contDrvLvlOv = 115,
+                contNumBrk = 6,
+                motorProtectEnabled = false,
+                system = SystemVibrationState(true, true, true, 2, 2, 3, 2, 2, 2)
+            ),
+            VibrationPreset(
+                id = "strong_mechanical",
+                nameAr = "ميكانيكي قوي",
+                nameEn = "Strong Mechanical",
+                descAr = "عزم عالٍ ووضوح قوي في المكالمات والإشعارات والكتابة",
+                descEn = "High torque continuous gain with punchy mechanical response",
+                isBuiltIn = true,
+                ulevel = 128,
+                gain = 200,
+                ramVbatComp = true,
+                contDrvLvl = 120,
+                contDrvLvlOv = 125,
+                contNumBrk = 5,
+                motorProtectEnabled = false,
+                system = SystemVibrationState(true, true, true, 3, 3, 3, 3, 3, 3)
+            ),
+            VibrationPreset(
+                id = "gentle_soft",
+                nameAr = "ناعم وهادئ",
+                nameEn = "Gentle & Soft",
+                descAr = "اهتزاز هادئ ومريح للعمل والدراسة بدون ضوضاء",
+                descEn = "Subtle low-noise haptics ideal for quiet environments",
+                isBuiltIn = true,
+                ulevel = 70,
+                gain = 84,
+                ramVbatComp = true,
+                contDrvLvl = 75,
+                contDrvLvlOv = 80,
+                contNumBrk = 2,
+                motorProtectEnabled = true,
+                system = SystemVibrationState(true, true, true, 1, 1, 1, 2, 1, 1)
+            ),
+            VibrationPreset(
+                id = "gaming_punch",
+                nameAr = "قوة ألعاب قصوى",
+                nameEn = "Gaming Punch",
+                descAr = "أقصى استجابة وأقوى فرملة لتأثيرات الألعاب والتنبيهات",
+                descEn = "Maximum drive & peak braking for intense 4D gaming haptics",
+                isBuiltIn = true,
+                ulevel = 128,
+                gain = 224,
+                ramVbatComp = true,
+                contDrvLvl = 125,
+                contDrvLvlOv = 127,
+                contNumBrk = 7,
+                motorProtectEnabled = false,
+                system = SystemVibrationState(true, true, true, 3, 3, 3, 3, 3, 2)
+            ),
+            VibrationPreset(
+                id = "ultra_light",
+                nameAr = "خفيف جداً",
+                nameEn = "Ultra-Light",
+                descAr = "لمسة خفيفة للغاية وموفرة لطاقة البطارية",
+                descEn = "Feather-light minimal tactile feedback for maximum battery savings",
+                isBuiltIn = true,
+                ulevel = 38,
+                gain = 64,
+                ramVbatComp = true,
+                contDrvLvl = 60,
+                contDrvLvlOv = 65,
+                contNumBrk = 1,
+                motorProtectEnabled = true,
+                system = SystemVibrationState(true, true, false, 1, 1, 1, 2, 0, 0)
+            )
+        )
+    }
+}
+
+enum class VibrationDiagType {
+    MEASURE_F0,
+    CALIBRATE_F0,
+    MEASURE_LRA,
+    MEASURE_VBAT,
+    RESET_RECOVERY
+}
+
+enum class AndroidHapticTestKind {
+    TICK,
+    CLICK,
+    DOUBLE_CLICK,
+    HEAVY_CLICK,
+    ALERT_PATTERN
+}
 
 @Serializable
 data class BlockDeviceState(

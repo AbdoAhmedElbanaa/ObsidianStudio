@@ -5,6 +5,9 @@ import android.content.SharedPreferences
 import com.abdoelbanaa.obsidianstudio.core.ai.AiConfig
 import com.abdoelbanaa.obsidianstudio.core.model.AppLanguage
 import com.abdoelbanaa.obsidianstudio.core.model.AppThemeMode
+import com.abdoelbanaa.obsidianstudio.core.model.DisplayConfig
+import com.abdoelbanaa.obsidianstudio.core.model.VibrationConfig
+import com.abdoelbanaa.obsidianstudio.core.model.VibrationPreset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,6 +56,15 @@ class AppPreferences(context: Context) {
     private val _aiConfig = MutableStateFlow(readAiConfig())
     val aiConfig: StateFlow<AiConfig> = _aiConfig.asStateFlow()
 
+    private val _vibrationConfig = MutableStateFlow(readVibrationConfig())
+    val vibrationConfig: StateFlow<VibrationConfig> = _vibrationConfig.asStateFlow()
+
+    private val _customVibrationPresets = MutableStateFlow(readCustomVibrationPresets())
+    val customVibrationPresets: StateFlow<List<VibrationPreset>> = _customVibrationPresets.asStateFlow()
+
+    private val _displayConfig = MutableStateFlow(readDisplayConfig())
+    val displayConfig: StateFlow<DisplayConfig> = _displayConfig.asStateFlow()
+
     private fun readAiConfig(): AiConfig {
         val raw = prefs.getString("ai_config_json", null) ?: return AiConfig()
         return try {
@@ -66,6 +78,60 @@ class AppPreferences(context: Context) {
         val next = transform(_aiConfig.value)
         prefs.edit().putString("ai_config_json", json.encodeToString(next)).apply()
         _aiConfig.value = next
+    }
+
+    private fun readVibrationConfig(): VibrationConfig {
+        val raw = prefs.getString("vibration_config_json", null) ?: return VibrationConfig()
+        return try {
+            json.decodeFromString<VibrationConfig>(raw)
+        } catch (_: Throwable) {
+            VibrationConfig()
+        }
+    }
+
+    fun updateVibrationConfig(transform: (VibrationConfig) -> VibrationConfig): VibrationConfig {
+        val next = transform(_vibrationConfig.value)
+        prefs.edit().putString("vibration_config_json", json.encodeToString(next)).commit()
+        _vibrationConfig.value = next
+        return next
+    }
+
+    private fun readCustomVibrationPresets(): List<VibrationPreset> {
+        val raw = prefs.getString("vibration_custom_presets_json", null) ?: return emptyList()
+        return try {
+            json.decodeFromString<List<VibrationPreset>>(raw)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun saveCustomVibrationPreset(preset: VibrationPreset) {
+        val current = _customVibrationPresets.value.filterNot { it.id == preset.id }
+        val next = listOf(preset.copy(isBuiltIn = false)) + current
+        prefs.edit().putString("vibration_custom_presets_json", json.encodeToString(next)).commit()
+        _customVibrationPresets.value = next
+    }
+
+    fun deleteCustomVibrationPreset(id: String) {
+        val next = _customVibrationPresets.value.filterNot { it.id == id }
+        prefs.edit().putString("vibration_custom_presets_json", json.encodeToString(next)).commit()
+        _customVibrationPresets.value = next
+    }
+
+    private fun readDisplayConfig(): DisplayConfig {
+        val raw = prefs.getString("display_config_json", null) ?: return DisplayConfig()
+        return try {
+            json.decodeFromString<DisplayConfig>(raw)
+        } catch (_: Throwable) {
+            DisplayConfig()
+        }
+    }
+
+    fun updateDisplayConfig(transform: (DisplayConfig) -> DisplayConfig): DisplayConfig {
+        val next = transform(_displayConfig.value)
+        prefs.edit().putString("display_config_json", json.encodeToString(next)).commit()
+        _displayConfig.value = next
+        return next
     }
 
     private fun readAll(): UserSettings = UserSettings(

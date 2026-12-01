@@ -3,13 +3,19 @@ package com.abdoelbanaa.obsidianstudio.ui
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.PowerManager
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.abdoelbanaa.obsidianstudio.ObsidianApplication
 import com.abdoelbanaa.obsidianstudio.core.ai.*
 import com.abdoelbanaa.obsidianstudio.core.analytics.BatteryAnalyticsEngine
 import com.abdoelbanaa.obsidianstudio.core.data.UserSettings
+import com.abdoelbanaa.obsidianstudio.core.kernel.KernelParsers
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelPaths
 import com.abdoelbanaa.obsidianstudio.core.model.*
 import com.abdoelbanaa.obsidianstudio.core.root.RootDiagnostics
@@ -37,6 +43,9 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     val prefs = app.preferences
     val settings: StateFlow<UserSettings> = prefs.settings
     val aiConfig: StateFlow<AiConfig> = prefs.aiConfig
+    val displayConfig: StateFlow<DisplayConfig> = prefs.displayConfig
+    val vibrationConfig: StateFlow<VibrationConfig> = prefs.vibrationConfig
+    val customVibrationPresets: StateFlow<List<VibrationPreset>> = prefs.customVibrationPresets
     val aiLiveState: StateFlow<AiInferenceResult> = app.aiRuntime.liveState
     val aiDecisions: StateFlow<List<AiDecisionEvent>> = app.aiRuntime.decisions
     val aiAppMemories: StateFlow<List<AiAppMemoryEntry>> = app.aiRuntime.appMemories
@@ -63,8 +72,11 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     private val _memState = MutableStateFlow(MemoryZramState())
     val memState: StateFlow<MemoryZramState> = _memState.asStateFlow()
 
-    private val _displayHaptics = MutableStateFlow(DisplayHapticsState())
-    val displayHaptics: StateFlow<DisplayHapticsState> = _displayHaptics.asStateFlow()
+    private val _displayState = MutableStateFlow(DisplayState())
+    val displayState: StateFlow<DisplayState> = _displayState.asStateFlow()
+
+    private val _vibrationState = MutableStateFlow(VibrationState())
+    val vibrationState: StateFlow<VibrationState> = _vibrationState.asStateFlow()
 
     private val _storageNet = MutableStateFlow(StorageNetworkState())
     val storageNet: StateFlow<StorageNetworkState> = _storageNet.asStateFlow()
@@ -109,6 +121,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             val ok = RootShell.probeRoot(forceReconnect = false)
             if (ok) {
                 KernelAiBridge.syncConfig(prefs.aiConfig.value)
+                reconcileSavedVibrationIfNeeded()
             }
             syncMonitorService()
             refreshProfilesAndRules()
@@ -151,9 +164,12 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                 app.telemetryReader.invalidateStaticCache()
                 KernelAiBridge.syncConfig(prefs.aiConfig.value)
                 app.sampleTelemetryShared(minAgeMs = 0L)
+                reconcileSavedVibrationIfNeeded()
                 refreshAllSubsystems()
                 notify("Root connected (UID=0 · ${RootShell.diagnostics.value.strategy})")
             }
+        } else {
+            reconcileSavedVibrationIfNeeded()
         }
     }
 
@@ -163,6 +179,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             app.telemetryReader.invalidateStaticCache()
             KernelAiBridge.syncConfig(prefs.aiConfig.value)
             app.sampleTelemetryShared(minAgeMs = 0L)
+            reconcileSavedVibrationIfNeeded()
             refreshAllSubsystems()
             val d = RootShell.diagnostics.value
             notify("Root active (UID=${d.uid} · ${d.strategy})")
@@ -175,7 +192,8 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         refreshCpu()
         refreshGpu()
         refreshMemory()
-        refreshDisplayHaptics()
+        refreshDisplay()
+        refreshVibration()
         refreshStorageNetwork()
         refreshThermal()
         refreshIntegrity()
@@ -186,7 +204,16 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     fun refreshCpu() = viewModelScope.launch { _cpuState.value = repo.loadCpuFullState() }
     fun refreshGpu() = viewModelScope.launch { _gpuState.value = repo.loadGpuDevfreqState() }
     fun refreshMemory() = viewModelScope.launch { _memState.value = repo.loadMemoryZramState() }
-    fun refreshDisplayHaptics() = viewModelScope.launch { _displayHaptics.value = repo.loadDisplayHapticsState() }
+    fun refreshDisplay() = viewModelScope.launch { _displayState.value = repo.loadDisplayState() }
+    fun refreshVibration() = viewModelScope.launch {
+        val prev = _vibrationState.value
+        val fresh = repo.loadVibrationState()
+        _vibrationState.value = fresh.copy(
+            measuredF0Hz = prev.measuredF0Hz,
+            measuredLraOhm = prev.measuredLraOhm,
+            measuredVbatMv = prev.measuredVbatMv
+        )
+    }
     fun refreshStorageNetwork() = viewModelScope.launch { _storageNet.value = repo.loadStorageNetworkState() }
     fun refreshThermal() = viewModelScope.launch { _thermalState.value = repo.loadThermalFullState() }
     fun refreshIntegrity() = viewModelScope.launch { _integrityState.value = repo.loadObsidianIntegrity() }
@@ -321,43 +348,483 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         notify(if (ok) "Page/dentry/inode caches dropped" else "Failed to drop caches")
     }
 
-    // --- Display / KCAL / Haptics ---
+    // --- Display (Standalone KCAL & Anti-Flicker) ---
+
+    private fun persistDisplayChange(mutate: (DisplayConfig) -> DisplayConfig): DisplayConfig {
+        val live = _displayState.value
+        return prefs.updateDisplayConfig { cur ->
+            val base = if (cur.hasCustomSaved) cur else cur.copy(
+                kcalEnabled = live.kcalEnabled,
+                kcalRed = live.kcalRed,
+                kcalGreen = live.kcalGreen,
+                kcalBlue = live.kcalBlue,
+                kcalMin = live.kcalMin,
+                kcalSat = live.kcalSat,
+                kcalVal = live.kcalVal,
+                kcalCont = live.kcalCont,
+                kcalHue = live.kcalHue,
+                antiFlickerDc = live.antiFlickerDc,
+                antiFlickerMode = live.antiFlickerMode,
+                antiFlickerThreshold = live.antiFlickerThreshold
+            )
+            mutate(base).copy(
+                hasCustomSaved = true,
+                savedAtMs = System.currentTimeMillis()
+            )
+        }
+    }
 
     fun applyKcalPreset(r: Int, g: Int, b: Int, sat: Int, value: Int, cont: Int, hue: Int, minVal: Int = 35) =
         viewModelScope.launch {
-            _displayHaptics.update {
+            val cr = r.coerceIn(20, 256)
+            val cg = g.coerceIn(20, 256)
+            val cb = b.coerceIn(20, 256)
+            val cs = sat.coerceIn(128, 383)
+            val cv = value.coerceIn(128, 383)
+            val cc = cont.coerceIn(128, 383)
+            val ch = hue.coerceIn(0, 1536)
+            val cm = minVal.coerceIn(20, 200)
+            _displayState.update {
                 it.copy(
                     kcalEnabled = true,
-                    kcalRed = r,
-                    kcalGreen = g,
-                    kcalBlue = b,
-                    kcalSat = sat,
-                    kcalVal = value,
-                    kcalCont = cont,
-                    kcalHue = hue,
-                    kcalMin = minVal
+                    kcalRed = cr,
+                    kcalGreen = cg,
+                    kcalBlue = cb,
+                    kcalSat = cs,
+                    kcalVal = cv,
+                    kcalCont = cc,
+                    kcalHue = ch,
+                    kcalMin = cm
+                )
+            }
+            persistDisplayChange {
+                it.copy(
+                    kcalEnabled = true,
+                    kcalRed = cr,
+                    kcalGreen = cg,
+                    kcalBlue = cb,
+                    kcalMin = cm,
+                    kcalSat = cs,
+                    kcalVal = cv,
+                    kcalCont = cc,
+                    kcalHue = ch
                 )
             }
             val root = KernelPaths.KCAL_ROOT
             RootShell.writeBatch(
                 linkedMapOf(
                     "$root/kcal_enable" to "1",
-                    "$root/kcal" to "$r $g $b",
-                    "$root/kcal_min" to minVal.toString(),
-                    "$root/kcal_sat" to sat.toString(),
-                    "$root/kcal_val" to value.toString(),
-                    "$root/kcal_cont" to cont.toString(),
-                    "$root/kcal_hue" to hue.toString()
+                    "$root/kcal" to "$cr $cg $cb",
+                    "$root/kcal_min" to cm.toString(),
+                    "$root/kcal_sat" to cs.toString(),
+                    "$root/kcal_val" to cv.toString(),
+                    "$root/kcal_cont" to cc.toString(),
+                    "$root/kcal_hue" to ch.toString()
                 )
             )
-            refreshDisplayHaptics()
-            notify("KCAL calibration applied")
+            refreshDisplay()
+            notify("KCAL calibration applied & saved")
         }
 
-    fun testHaptic(durationMs: Int) = viewModelScope.launch {
-        val p = _displayHaptics.value.hapticPath
-        val ok = repo.triggerHapticTest(p, durationMs)
-        notify(if (ok) "Haptic pulse (${durationMs}ms)" else "Haptic node unavailable")
+    fun setKcalEnabled(enabled: Boolean) = viewModelScope.launch {
+        _displayState.update { it.copy(kcalEnabled = enabled) }
+        persistDisplayChange { it.copy(kcalEnabled = enabled) }
+        val ok = RootShell.writeNode("${KernelPaths.KCAL_ROOT}/kcal_enable", if (enabled) "1" else "0", "KCAL Enable")
+        refreshDisplay()
+        notify(if (ok) "KCAL ${if (enabled) "ON" else "OFF"}" else "Failed to toggle KCAL")
+    }
+
+    fun setAntiFlickerDc(enabled: Boolean) = viewModelScope.launch {
+        val dc = if (enabled) 1 else 0
+        _displayState.update { it.copy(antiFlickerDc = dc) }
+        persistDisplayChange { it.copy(antiFlickerDc = dc) }
+        val ok = RootShell.writeNode("${KernelPaths.ANTI_FLICKER_ROOT}/dc", dc.toString(), "Anti-Flicker DC")
+        refreshDisplay()
+        notify(if (ok) "DC Dimming ${if (enabled) "ON" else "OFF"}" else "Failed to update DC Dimming")
+    }
+
+    fun setAntiFlickerMode(mode: Int) = viewModelScope.launch {
+        _displayState.update { it.copy(antiFlickerMode = mode) }
+        persistDisplayChange { it.copy(antiFlickerMode = mode) }
+        val ok = RootShell.writeNode("${KernelPaths.ANTI_FLICKER_ROOT}/mode", mode.toString(), "Anti-Flicker Mode")
+        refreshDisplay()
+        notify(if (ok) "Anti-Flicker Mode = $mode" else "Failed to set Anti-Flicker Mode")
+    }
+
+    fun setAntiFlickerThreshold(threshold: Int) = viewModelScope.launch {
+        _displayState.update { it.copy(antiFlickerThreshold = threshold) }
+        persistDisplayChange { it.copy(antiFlickerThreshold = threshold) }
+        val ok = RootShell.writeNode("${KernelPaths.ANTI_FLICKER_ROOT}/threshold", threshold.toString(), "Anti-Flicker Threshold")
+        refreshDisplay()
+        notify(if (ok) "Anti-Flicker Threshold = $threshold" else "Failed to set Threshold")
+    }
+
+    fun setDisplayApplyOnBoot(enabled: Boolean) {
+        if (enabled && !prefs.displayConfig.value.hasCustomSaved) {
+            persistDisplayChange { it.copy(applyOnBoot = true) }
+        } else {
+            prefs.updateDisplayConfig { it.copy(applyOnBoot = enabled) }
+        }
+    }
+
+    fun saveAndApplyDisplayNow() = viewModelScope.launch {
+        val saved = persistDisplayChange { it }
+        val (applied, _) = repo.applyDisplayConfig(saved)
+        refreshDisplay()
+        notify(if (applied > 0) "Display settings saved & applied ($applied knobs)" else "Display settings saved")
+    }
+
+    // --- Vibration & AW8624 Linear Haptics (Standalone, Verified & Persistent!) ---
+
+    private suspend fun reconcileSavedVibrationIfNeeded() {
+        val saved = prefs.vibrationConfig.value
+        val prev = _vibrationState.value
+        val live = repo.loadVibrationState()
+        _vibrationState.value = live.copy(
+            measuredF0Hz = prev.measuredF0Hz,
+            measuredLraOhm = prev.measuredLraOhm,
+            measuredVbatMv = prev.measuredVbatMv
+        )
+        if (saved.hasCustomSaved && saved.autoReapplyOnDrift && live.supported) {
+            val drifted = (live.hasUlevel && live.ulevel != KernelParsers.clampUlevel(saved.ulevel)) ||
+                (live.hasGain && live.gain != KernelParsers.clampGain(saved.gain)) ||
+                (live.hasRamVbatComp && live.ramVbatComp != saved.ramVbatComp) ||
+                (live.hasContNumBrk && live.contNumBrk != KernelParsers.clampBrakeCycles(saved.contNumBrk))
+            if (drifted) {
+                repo.applyVibrationConfig(saved, knownPath = live.path, includeSystem = false, recordAudit = true)
+                val updated = repo.loadVibrationState()
+                _vibrationState.value = updated.copy(
+                    measuredF0Hz = prev.measuredF0Hz,
+                    measuredLraOhm = prev.measuredLraOhm,
+                    measuredVbatMv = prev.measuredVbatMv
+                )
+            }
+        }
+    }
+
+    private fun persistVibrationChange(
+        presetId: String = "custom",
+        mutate: (VibrationConfig) -> VibrationConfig
+    ): VibrationConfig {
+        val live = _vibrationState.value
+        return prefs.updateVibrationConfig { cur ->
+            val base = if (cur.hasCustomSaved) cur else cur.copy(
+                ulevel = live.ulevel,
+                gain = live.gain,
+                ramVbatComp = live.ramVbatComp,
+                contDrvLvl = live.contDrvLvl,
+                contDrvLvlOv = live.contDrvLvlOv,
+                contNumBrk = live.contNumBrk,
+                motorProtectEnabled = live.motorProtectEnabled,
+                waveformIndex = live.waveformIndex,
+                activateMode = live.activateMode,
+                system = live.system
+            )
+            mutate(base).copy(
+                hasCustomSaved = true,
+                savedAtMs = System.currentTimeMillis(),
+                activePresetId = presetId
+            )
+        }
+    }
+
+    private suspend fun ensureHapticPath(): String {
+        val cached = _vibrationState.value.path
+        if (cached.isNotBlank()) return cached
+        val resolved = repo.resolveHapticPath()
+        if (resolved.isNotBlank()) {
+            _vibrationState.update { it.copy(supported = true, path = resolved) }
+        }
+        return resolved
+    }
+
+    fun setVibrationUlevel(rawUlevel: Int) = viewModelScope.launch {
+        val clamped = KernelParsers.clampUlevel(rawUlevel)
+        val pct = KernelParsers.ulevelToPercent(clamped)
+        _vibrationState.update { it.copy(ulevel = clamped) }
+        persistVibrationChange { it.copy(ulevel = clamped) }
+        val path = ensureHapticPath()
+        val ok = if (path.isNotBlank()) {
+            RootShell.writeNode("$path/ulevel", clamped.toString(), "AW8624 ulevel ($pct%)")
+        } else false
+        refreshVibration()
+        notify(if (ok) "Master strength saved: $pct% ($clamped/128)" else "Saved ($pct%) — kernel node write failed")
+    }
+
+    fun setVibrationGain(rawGain: Int) = viewModelScope.launch {
+        val clamped = KernelParsers.clampGain(rawGain)
+        val pct = KernelParsers.gainToPercent(clamped)
+        _vibrationState.update { it.copy(gain = clamped) }
+        persistVibrationChange { it.copy(gain = clamped) }
+        val path = ensureHapticPath()
+        val ok = if (path.isNotBlank()) {
+            val gOk = RootShell.writeNode("$path/gain", clamped.toString(), "AW8624 gain ($pct%)")
+            // Re-assert ulevel so AW8624_REG_DATDBG stays scaled accurately
+            if (gOk && _vibrationState.value.hasUlevel) {
+                RootShell.writeNode("$path/ulevel", prefs.vibrationConfig.value.ulevel.toString(), "AW8624 ulevel sync", recordAudit = false)
+            }
+            gOk
+        } else false
+        refreshVibration()
+        notify(if (ok) "Continuous gain saved: $pct% ($clamped/255)" else "Saved ($pct%) — kernel node write failed")
+    }
+
+    fun setVibrationVbatComp(enabled: Boolean) = viewModelScope.launch {
+        _vibrationState.update { it.copy(ramVbatComp = enabled) }
+        persistVibrationChange { it.copy(ramVbatComp = enabled) }
+        val path = ensureHapticPath()
+        val ok = if (path.isNotBlank()) {
+            RootShell.writeNode("$path/ram_vbat_comp", if (enabled) "1" else "0", "AW8624 ram_vbat_comp")
+        } else false
+        refreshVibration()
+        notify(if (ok) "VBAT compensation ${if (enabled) "ON" else "OFF"} (saved)" else "Saved — kernel write failed")
+    }
+
+    fun setVibrationMotorProtect(enabled: Boolean) = viewModelScope.launch {
+        _vibrationState.update { it.copy(motorProtectEnabled = enabled) }
+        persistVibrationChange { it.copy(motorProtectEnabled = enabled) }
+        val path = ensureHapticPath()
+        val ok = if (path.isNotBlank()) {
+            RootShell.writeNode("$path/prctmode", if (enabled) "1 0" else "0 0", "AW8624 motor protect")
+        } else false
+        refreshVibration()
+        notify(if (ok) "Motor protection ${if (enabled) "ON" else "OFF"} (saved)" else "Saved — kernel write failed")
+    }
+
+    fun setVibrationBrakeCycles(cycles: Int) = viewModelScope.launch {
+        val clamped = KernelParsers.clampBrakeCycles(cycles)
+        _vibrationState.update { it.copy(contNumBrk = clamped) }
+        persistVibrationChange { it.copy(contNumBrk = clamped) }
+        val path = ensureHapticPath()
+        val ok = if (path.isNotBlank()) {
+            RootShell.writeNode("$path/cont_num_brk", clamped.toString(), "AW8624 brake cycles")
+        } else false
+        refreshVibration()
+        notify(if (ok) "Auto-brake cycles = $clamped (saved)" else "Saved — kernel write failed")
+    }
+
+    fun setVibrationContDrv(drvLvl: Int, drvLvlOv: Int) = viewModelScope.launch {
+        val lvl = KernelParsers.clampContDrv(drvLvl)
+        val ov = KernelParsers.clampContDrv(drvLvlOv)
+        _vibrationState.update { it.copy(contDrvLvl = lvl, contDrvLvlOv = ov) }
+        persistVibrationChange { it.copy(contDrvLvl = lvl, contDrvLvlOv = ov) }
+        val path = ensureHapticPath()
+        val ok = if (path.isNotBlank()) {
+            RootShell.writeNode("$path/cont_drv", "$lvl $ov", "AW8624 cont_drv")
+        } else false
+        refreshVibration()
+        notify(if (ok) "Drive level $lvl / OD $ov (saved)" else "Saved — kernel write failed")
+    }
+
+    fun setVibrationWaveformIndex(index: Int) = viewModelScope.launch {
+        val clamped = index.coerceIn(1, 10)
+        _vibrationState.update { it.copy(waveformIndex = clamped) }
+        persistVibrationChange { it.copy(waveformIndex = clamped) }
+        val path = ensureHapticPath()
+        val ok = if (path.isNotBlank()) {
+            RootShell.writeNode("$path/index", clamped.toString(), "AW8624 waveform index")
+        } else false
+        refreshVibration()
+        notify(if (ok) "Waveform slot #$clamped (saved)" else "Saved — kernel write failed")
+    }
+
+    fun setVibrationActivateMode(mode: Int) = viewModelScope.launch {
+        val clamped = mode.coerceIn(0, 3)
+        _vibrationState.update { it.copy(activateMode = clamped) }
+        persistVibrationChange { it.copy(activateMode = clamped) }
+        val path = ensureHapticPath()
+        val ok = if (path.isNotBlank()) {
+            RootShell.writeNode("$path/activate_mode", clamped.toString(), "AW8624 activate_mode")
+        } else false
+        refreshVibration()
+        notify(if (ok) "Activate mode = $clamped (saved)" else "Saved — kernel write failed")
+    }
+
+    fun setSystemVibrationToggle(key: String, enabled: Boolean) = viewModelScope.launch {
+        val v = if (enabled) 1 else 0
+        fun updateSys(s: SystemVibrationState): SystemVibrationState = when (key) {
+            "vibrate_on" -> s.copy(vibrateOn = enabled)
+            "haptic_feedback_enabled" -> s.copy(hapticFeedbackEnabled = enabled)
+            "keyboard_vibration_enabled" -> s.copy(keyboardVibrationEnabled = enabled)
+            else -> s
+        }
+        _vibrationState.update { it.copy(system = updateSys(it.system)) }
+        persistVibrationChange { it.copy(system = updateSys(it.system)) }
+        val ok = repo.setSystemVibrationSetting(key, v)
+        notify(if (ok) "$key = ${if (enabled) "ON" else "OFF"} (saved)" else "Failed to update $key")
+    }
+
+    fun setSystemVibrationIntensity(key: String, level: Int) = viewModelScope.launch {
+        val clamped = KernelParsers.clampIntensity(level)
+        fun updateSys(s: SystemVibrationState): SystemVibrationState = when (key) {
+            "ring_vibration_intensity" -> s.copy(ringIntensity = clamped)
+            "notification_vibration_intensity" -> s.copy(notificationIntensity = clamped)
+            "haptic_feedback_intensity" -> s.copy(hapticIntensity = clamped)
+            "alarm_vibration_intensity" -> s.copy(alarmIntensity = clamped)
+            "media_vibration_intensity" -> s.copy(mediaIntensity = clamped)
+            "keyboard_vibration_intensity" -> s.copy(keyboardIntensity = clamped)
+            else -> s
+        }
+        _vibrationState.update { it.copy(system = updateSys(it.system)) }
+        persistVibrationChange { it.copy(system = updateSys(it.system)) }
+        val ok = repo.setSystemVibrationSetting(key, clamped)
+        notify(if (ok) "Saved intensity = $clamped/3" else "Failed to save system intensity")
+    }
+
+    fun updateVibrationPersistenceFlags(applyOnBoot: Boolean? = null, autoReapplyOnDrift: Boolean? = null) {
+        val cur = prefs.vibrationConfig.value
+        if (!cur.hasCustomSaved && (applyOnBoot == true || autoReapplyOnDrift == true)) {
+            persistVibrationChange(presetId = cur.activePresetId) {
+                it.copy(
+                    applyOnBoot = applyOnBoot ?: it.applyOnBoot,
+                    autoReapplyOnDrift = autoReapplyOnDrift ?: it.autoReapplyOnDrift
+                )
+            }
+        } else {
+            prefs.updateVibrationConfig {
+                it.copy(
+                    applyOnBoot = applyOnBoot ?: it.applyOnBoot,
+                    autoReapplyOnDrift = autoReapplyOnDrift ?: it.autoReapplyOnDrift
+                )
+            }
+        }
+    }
+
+    fun applyVibrationPreset(preset: VibrationPreset) = viewModelScope.launch {
+        _busy.value = true
+        val saved = persistVibrationChange(presetId = preset.id) {
+            it.copy(
+                ulevel = KernelParsers.clampUlevel(preset.ulevel),
+                gain = KernelParsers.clampGain(preset.gain),
+                ramVbatComp = preset.ramVbatComp,
+                contDrvLvl = KernelParsers.clampContDrv(preset.contDrvLvl),
+                contDrvLvlOv = KernelParsers.clampContDrv(preset.contDrvLvlOv),
+                contNumBrk = KernelParsers.clampBrakeCycles(preset.contNumBrk),
+                motorProtectEnabled = preset.motorProtectEnabled,
+                waveformIndex = preset.waveformIndex.coerceIn(1, 10),
+                activateMode = preset.activateMode.coerceIn(0, 3),
+                system = preset.system
+            )
+        }
+        val res = repo.applyVibrationConfig(saved, knownPath = _vibrationState.value.path, includeSystem = true)
+        refreshVibration()
+        _busy.value = false
+        testAndroidHapticEffect(AndroidHapticTestKind.CLICK, silentToast = true)
+        notify(
+            if (res.ok) "${preset.nameEn} applied & saved (${res.hwApplied} hw nodes)"
+            else "${preset.nameEn} saved (check root grant for kernel writes)"
+        )
+    }
+
+    fun saveAndApplyVibrationNow() = viewModelScope.launch {
+        _busy.value = true
+        val saved = persistVibrationChange(presetId = prefs.vibrationConfig.value.activePresetId) { it }
+        val res = repo.applyVibrationConfig(saved, knownPath = _vibrationState.value.path, includeSystem = true)
+        refreshVibration()
+        _busy.value = false
+        notify(
+            if (res.ok) "Vibration config saved & verified (${res.hwApplied} hw nodes)"
+            else "Config saved locally (kernel write failed — check root)"
+        )
+    }
+
+    fun resetVibrationToStock() {
+        applyVibrationPreset(VibrationPreset.BUILT_IN.first())
+    }
+
+    fun saveCurrentVibrationAsPreset(name: String) {
+        val clean = name.trim().ifBlank { return }
+        val cfg = persistVibrationChange(presetId = "custom_${System.currentTimeMillis()}") { it }
+        val preset = VibrationPreset(
+            id = cfg.activePresetId,
+            nameAr = clean,
+            nameEn = clean,
+            descAr = "مخصص · قوة ${KernelParsers.ulevelToPercent(cfg.ulevel)}% · Gain ${cfg.gain} · فرملة ${cfg.contNumBrk}",
+            descEn = "Custom · Strength ${KernelParsers.ulevelToPercent(cfg.ulevel)}% · Gain ${cfg.gain} · Brake ${cfg.contNumBrk}",
+            isBuiltIn = false,
+            ulevel = cfg.ulevel,
+            gain = cfg.gain,
+            ramVbatComp = cfg.ramVbatComp,
+            contDrvLvl = cfg.contDrvLvl,
+            contDrvLvlOv = cfg.contDrvLvlOv,
+            contNumBrk = cfg.contNumBrk,
+            motorProtectEnabled = cfg.motorProtectEnabled,
+            waveformIndex = cfg.waveformIndex,
+            activateMode = cfg.activateMode,
+            system = cfg.system
+        )
+        prefs.saveCustomVibrationPreset(preset)
+        notify("Saved custom preset: $clean")
+    }
+
+    fun deleteCustomVibrationPreset(id: String) {
+        prefs.deleteCustomVibrationPreset(id)
+        notify("Preset deleted")
+    }
+
+    fun testHardwareHapticPulse(durationMs: Int) = viewModelScope.launch {
+        val path = ensureHapticPath()
+        val ok = repo.triggerHardwareHapticTest(path, durationMs)
+        notify(if (ok) "AW8624 pulse (${durationMs}ms)" else "Hardware haptic node unavailable")
+    }
+
+    @Suppress("DEPRECATION")
+    fun testAndroidHapticEffect(kind: AndroidHapticTestKind, silentToast: Boolean = false) {
+        val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (app.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (vib == null || !vib.hasVibrator()) {
+            if (!silentToast) notify("Android Vibrator service unavailable")
+            return
+        }
+        val effect = when (kind) {
+            AndroidHapticTestKind.TICK -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+            AndroidHapticTestKind.CLICK -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+            AndroidHapticTestKind.DOUBLE_CLICK -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_DOUBLE_CLICK)
+            AndroidHapticTestKind.HEAVY_CLICK -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)
+            AndroidHapticTestKind.ALERT_PATTERN -> VibrationEffect.createWaveform(longArrayOf(0L, 45L, 70L, 45L, 70L, 95L), -1)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val attrs = VibrationAttributes.Builder()
+                    .setUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK)
+                    .build()
+                vib.vibrate(effect, attrs)
+            } else {
+                vib.vibrate(effect)
+            }
+        }
+        if (!silentToast) notify("Tested: ${kind.name.lowercase().replace('_', ' ')}")
+    }
+
+    fun runVibrationDiagnostic(type: VibrationDiagType) = viewModelScope.launch {
+        _busy.value = true
+        val path = ensureHapticPath()
+        val res = repo.runVibrationDiagnostic(
+            hapticPath = path,
+            type = type,
+            restoreConfig = prefs.vibrationConfig.value
+        )
+        _vibrationState.update { st ->
+            st.copy(
+                measuredF0Hz = res.measuredF0Hz ?: st.measuredF0Hz,
+                measuredLraOhm = res.measuredLraOhm ?: st.measuredLraOhm,
+                measuredVbatMv = res.measuredVbatMv ?: st.measuredVbatMv
+            )
+        }
+        refreshVibration()
+        _busy.value = false
+        val msg = when {
+            !res.success -> "Diagnostic failed (${res.rawOutput.ifBlank { "check root" }})"
+            type == VibrationDiagType.MEASURE_F0 && res.measuredF0Hz != null -> "Resonant F0: ${String.format(java.util.Locale.US, "%.1f", res.measuredF0Hz)} Hz"
+            type == VibrationDiagType.CALIBRATE_F0 -> "F0 calibration complete (trim: ${res.rawOutput.ifBlank { "OK" }})"
+            type == VibrationDiagType.MEASURE_LRA && res.measuredLraOhm != null -> "LRA Coil: ${String.format(java.util.Locale.US, "%.2f", res.measuredLraOhm)} Ω"
+            type == VibrationDiagType.MEASURE_VBAT && res.measuredVbatMv != null -> "Chip VBAT: ${res.measuredVbatMv} mV"
+            else -> res.rawOutput.ifBlank { "Diagnostic complete" }
+        }
+        notify(msg)
     }
 
     // --- Storage / Battery ---

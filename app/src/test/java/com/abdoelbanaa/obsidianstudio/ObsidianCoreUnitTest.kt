@@ -4,9 +4,13 @@ import com.abdoelbanaa.obsidianstudio.core.analytics.BatteryAnalyticsEngine
 import com.abdoelbanaa.obsidianstudio.core.kernel.GovernorMetadata
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelParsers
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelPaths
+import com.abdoelbanaa.obsidianstudio.core.model.DisplayConfig
 import com.abdoelbanaa.obsidianstudio.core.model.KernelProfile
+import com.abdoelbanaa.obsidianstudio.core.model.SystemVibrationState
 import com.abdoelbanaa.obsidianstudio.core.model.TelemetrySample
 import com.abdoelbanaa.obsidianstudio.core.model.ThermalZoneInfo
+import com.abdoelbanaa.obsidianstudio.core.model.VibrationConfig
+import com.abdoelbanaa.obsidianstudio.core.model.VibrationPreset
 import com.abdoelbanaa.obsidianstudio.core.root.RootShell
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -148,5 +152,93 @@ class ObsidianCoreUnitTest {
         assertEquals("'hello'\\''world'", RootShell.shellQuote("hello'world"))
         val utilMeta = GovernorMetadata.paramMetaFor("util_margin")
         assertTrue(utilMeta.minValue in 80..100 && utilMeta.maxValue == 200L)
+    }
+
+    @Test
+    fun aw8624Parsers_clamping_pathPriority_andConfigPersistenceRoundtrip() {
+        // Hex/dec parsing matching aw8624_gain_show / aw8624_ulevel_show
+        assertEquals(128, KernelParsers.parseHexOrDecInt("0x80"))
+        assertEquals(255, KernelParsers.parseHexOrDecInt("0xff"))
+        assertEquals(96, KernelParsers.parseHexOrDecInt("96"))
+        assertEquals(1, KernelParsers.parseAw8624KeyValueInt("ram_vbat_comp=1"))
+        assertEquals(0, KernelParsers.parseAw8624KeyValueInt("activate_mode=0"))
+        assertEquals(3, KernelParsers.parseAw8624KeyValueInt("aw8624 cont break num = 3"))
+        assertEquals(32, KernelParsers.parseAw8624KeyValueInt("prctmode=32"))
+
+        // Multi-line cont_drv parser
+        val (lvl, ov) = KernelParsers.parseAw8624ContDrv(
+            listOf(
+                "aw8624 cont drv level = 112",
+                "aw8624 cont drv level overdrive= 120"
+            )
+        )
+        assertEquals(112, lvl)
+        assertEquals(120, ov)
+
+        // On-demand diagnostic parsers
+        assertEquals(10.43f, KernelParsers.parseAw8624LraOhm("r_lra=10430mohm") ?: 0f, 0.01f)
+        assertEquals(4120, KernelParsers.parseAw8624VbatMv("vbat=4120mV"))
+        assertEquals(205.0f, KernelParsers.parseAw8624F0Hz("2050") ?: 0f, 0.05f)
+        assertEquals(204.6f, KernelParsers.parseAw8624F0Hz("aw8624 cont f0 = 2046") ?: 0f, 0.05f)
+        assertEquals(2, KernelParsers.parseAw8624RecoverAttempts("0 2"))
+
+        // Clamping guarantees ulevel never exceeds AW8624 -ERANGE ceiling (128)
+        assertEquals(128, KernelParsers.clampUlevel(255))
+        assertEquals(0, KernelParsers.clampUlevel(-5))
+        assertEquals(255, KernelParsers.clampGain(400))
+        assertEquals(7, KernelParsers.clampBrakeCycles(12))
+        assertEquals(20, KernelParsers.clampContDrv(5))
+        assertEquals(127, KernelParsers.clampContDrv(200))
+        assertEquals(100, KernelParsers.ulevelToPercent(128))
+        assertEquals(128, KernelParsers.percentToUlevel(100))
+        assertEquals(64, KernelParsers.percentToUlevel(50))
+        assertEquals(100, KernelParsers.gainToPercent(128))
+        assertEquals(128, KernelParsers.percentToGain(100))
+
+        // AW8624 driver glob must take priority ahead of generic /sys/class/leds/vibrator
+        assertTrue(KernelPaths.HAPTIC_CANDIDATES.first().contains("aw8624_haptic"))
+        assertEquals("/sys/class/leds/vibrator", KernelPaths.HAPTIC_CANDIDATES.last())
+
+        // Built-in presets stay strictly within AW8624 hardware limits
+        assertTrue(VibrationPreset.BUILT_IN.size >= 6)
+        for (p in VibrationPreset.BUILT_IN) {
+            assertTrue("Preset ${p.id} ulevel out of range", p.ulevel in 0..128)
+            assertTrue("Preset ${p.id} gain out of range", p.gain in 0..255)
+            assertTrue("Preset ${p.id} brake out of range", p.contNumBrk in 0..7)
+            assertTrue("Preset ${p.id} contDrvLvl out of range", p.contDrvLvl in 20..127)
+            assertTrue("Preset ${p.id} contDrvLvlOv out of range", p.contDrvLvlOv in 20..127)
+        }
+
+        // JSON persistence roundtrip for VibrationConfig & DisplayConfig
+        val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+        val vibCfg = VibrationConfig(
+            hasCustomSaved = true,
+            savedAtMs = 1_760_000_000_000L,
+            applyOnBoot = true,
+            autoReapplyOnDrift = true,
+            activePresetId = "crisp_snappy",
+            ulevel = 115,
+            gain = 148,
+            ramVbatComp = true,
+            contDrvLvl = 110,
+            contDrvLvlOv = 115,
+            contNumBrk = 6,
+            motorProtectEnabled = false,
+            waveformIndex = 2,
+            activateMode = 0,
+            system = SystemVibrationState(true, true, true, 3, 2, 3, 2, 1, 2)
+        )
+        assertEquals(vibCfg, json.decodeFromString<VibrationConfig>(json.encodeToString(vibCfg)))
+
+        val dispCfg = DisplayConfig(
+            hasCustomSaved = true,
+            savedAtMs = 1_760_000_000_000L,
+            applyOnBoot = false,
+            kcalRed = 250,
+            kcalGreen = 248,
+            kcalBlue = 240,
+            kcalSat = 265
+        )
+        assertEquals(dispCfg, json.decodeFromString<DisplayConfig>(json.encodeToString(dispCfg)))
     }
 }

@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.abdoelbanaa.obsidianstudio.core.kernel.KernelParsers
 import com.abdoelbanaa.obsidianstudio.ui.ObsidianViewModel
 import com.abdoelbanaa.obsidianstudio.ui.components.ObsidianIcons
 import com.abdoelbanaa.obsidianstudio.ui.theme.LocalIsArabic
@@ -27,7 +28,8 @@ enum class TuningSection {
     CPU_GOVERNORS,
     GPU_DEVFREQ,
     MEMORY_ZRAM,
-    DISPLAY_HAPTICS,
+    DISPLAY,
+    VIBRATION,
     STORAGE_NETWORK,
     THERMAL,
     INTEGRITY_RAW
@@ -55,7 +57,8 @@ fun TuningHubScreen(
         TuningSection.CPU_GOVERNORS -> CpuTuningScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
         TuningSection.GPU_DEVFREQ -> GpuDevfreqScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
         TuningSection.MEMORY_ZRAM -> MemoryZramScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
-        TuningSection.DISPLAY_HAPTICS -> DisplayHapticsScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
+        TuningSection.DISPLAY -> DisplayScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
+        TuningSection.VIBRATION -> VibrationScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
         TuningSection.STORAGE_NETWORK -> StorageNetworkScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
         TuningSection.THERMAL -> ThermalScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
         TuningSection.INTEGRITY_RAW -> IntegrityAndRawExplorerScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
@@ -68,10 +71,13 @@ private fun TuningHubOverview(
     onSelectSection: (TuningSection) -> Unit
 ) {
     val snap by vm.snapshot.collectAsState()
+    val vibCfg by vm.vibrationConfig.collectAsState()
     val isAr = LocalIsArabic.current
     var query by remember { mutableStateOf("") }
 
-    val cards = remember(snap.littleGov, snap.bigGov, snap.gpuGov, snap.zramAlgo, snap.hottestTempC) {
+    val vibPct = KernelParsers.ulevelToPercent(vibCfg.ulevel)
+
+    val cards = remember(snap.littleGov, snap.bigGov, snap.gpuGov, snap.zramAlgo, snap.hottestTempC, vibCfg.hasCustomSaved, vibPct, vibCfg.applyOnBoot) {
         listOf(
             TuningHubCard(
                 section = TuningSection.CPU_GOVERNORS,
@@ -104,14 +110,32 @@ private fun TuningHubOverview(
                 accent = ObsidianPalette.Cyan
             ),
             TuningHubCard(
-                section = TuningSection.DISPLAY_HAPTICS,
-                titleAr = "الشاشة (KCAL وAnti-Flicker) والاهتزاز AW8624",
-                titleEn = "Display (KCAL / DC Dimming) & AW8624 Haptics",
-                descAr = "معايرة ألوان RGB والتشبع والسطوع مع معاينة حية، مانع الوميض، وضبط واختبار محرك الاهتزاز",
-                descEn = "Live RGB/Saturation/Contrast KCAL calibration, Anti-Flicker DC dimming & AW8624 haptic gain/tester",
-                keywords = "display screen kcal color rgb saturation anti flicker dc dimming haptic vibrator aw8624 شاشة الوان اهتزاز",
+                section = TuningSection.DISPLAY,
+                titleAr = "الشاشة والألوان (KCAL ومانع الوميض)",
+                titleEn = "Display (KCAL Color & Anti-Flicker)",
+                descAr = "معايرة ألوان RGB والتشبع والتباين والسطوع مع معاينة حية + مانع الوميض DC Dimming ومعلومات اللوحة",
+                descEn = "Live RGB/Saturation/Contrast/Hue KCAL calibration, Anti-Flicker DC dimming & panel backlight telemetry",
+                keywords = "display screen kcal color rgb saturation contrast hue anti flicker dc dimming backlight شاشة الوان سطوع وميض",
                 icon = ObsidianIcons.Display,
                 accent = ObsidianPalette.Emerald
+            ),
+            TuningHubCard(
+                section = TuningSection.VIBRATION,
+                titleAr = "الاهتزاز والمحرك الخطي (AW8624 Studio)",
+                titleEn = "Vibration & AW8624 Haptics Studio",
+                descAr = if (vibCfg.hasCustomSaved) {
+                    "محفوظ (${vibPct}%${if (vibCfg.applyOnBoot) " · تلقائي عند الإقلاع" else ""}) · قوة AW8624، شدة كل فئة، البروفايلات، ومختبر الاهتزاز"
+                } else {
+                    "تحكم مستقل وحفظ دائم لقوة AW8624 والفرملة وشدة الرنين والإشعارات واللمس والبروفايلات ومختبر الاهتزاز"
+                },
+                descEn = if (vibCfg.hasCustomSaved) {
+                    "Saved (${vibPct}%${if (vibCfg.applyOnBoot) " · Boot Restore ON" else ""}) · AW8624 gain/brake, per-category intensities, presets & tester"
+                } else {
+                    "Dedicated persistent AW8624 motor tuning, per-category Android intensities, custom presets & haptic tester"
+                },
+                keywords = "vibration haptic vibrator aw8624 motor gain ulevel brake intensity ring notification keyboard click اهتزاز فيبريشن هزاز نقر",
+                icon = ObsidianIcons.Haptics,
+                accent = ObsidianPalette.Amethyst
             ),
             TuningHubCard(
                 section = TuningSection.STORAGE_NETWORK,

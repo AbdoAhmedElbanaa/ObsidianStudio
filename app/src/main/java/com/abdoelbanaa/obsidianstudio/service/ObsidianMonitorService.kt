@@ -19,6 +19,7 @@ class ObsidianMonitorService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastAppliedPerAppPkg: String? = null
+    private var lastVibDriftCheckMs: Long = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIF_ID, buildNotification("Obsidian Studio Guard Active"))
@@ -79,6 +80,22 @@ class ObsidianMonitorService : Service() {
                             }
                             lastAppliedPerAppPkg = fgPkg
                         }
+                    }
+                }
+
+                // 4. AW8624 Vibration Drift Auto-Restore (protects against aw8624_recover_work resets)
+                val vibCfg = app.preferences.vibrationConfig.value
+                if (screenOn && snap.rootGranted && vibCfg.hasCustomSaved && vibCfg.autoReapplyOnDrift &&
+                    now - lastVibDriftCheckMs >= 60_000L
+                ) {
+                    lastVibDriftCheckMs = now
+                    val synced = app.kernelRepository.isVibrationSyncedWithKernel(vibCfg)
+                    if (!synced) {
+                        app.kernelRepository.applyVibrationConfig(
+                            config = vibCfg,
+                            includeSystem = false,
+                            recordAudit = true
+                        )
                     }
                 }
 

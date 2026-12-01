@@ -6,6 +6,7 @@ import com.abdoelbanaa.obsidianstudio.core.model.PsiMetric
 import com.abdoelbanaa.obsidianstudio.core.model.ThermalZoneInfo
 import com.abdoelbanaa.obsidianstudio.core.model.WakelockEntry
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 data class CpuStatTick(
     val total: Long,
@@ -296,4 +297,92 @@ object KernelParsers {
             }
         }
     }
+
+    // --- AW8624 Haptics & Vibration Parsers ---
+
+    fun parseHexOrDecInt(raw: String?, default: Int = 0): Int {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return default
+        return when {
+            clean.startsWith("0x", ignoreCase = true) -> clean.drop(2).toIntOrNull(16) ?: default
+            else -> clean.toIntOrNull() ?: clean.toIntOrNull(16) ?: default
+        }
+    }
+
+    fun parseAw8624KeyValueInt(raw: String?, default: Int = 0): Int {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return default
+        val afterEq = if ('=' in clean) clean.substringAfterLast('=').trim() else clean
+        val token = afterEq.split(Regex("\\s+")).firstOrNull().orEmpty()
+        return parseHexOrDecInt(token, default)
+    }
+
+    fun parseAw8624ContDrv(
+        lines: List<String>,
+        defaultLvl: Int = 100,
+        defaultOv: Int = 105
+    ): Pair<Int, Int> {
+        var lvl = defaultLvl
+        var ov = defaultOv
+        for (line in lines) {
+            val lower = line.lowercase()
+            val match = Regex("=\\s*(0x[0-9a-f]+|\\d+)").find(lower) ?: continue
+            val parsed = parseHexOrDecInt(match.groupValues[1], -1)
+            if (parsed < 0) continue
+            if ("overdrive" in lower) {
+                ov = parsed.coerceIn(0, 127)
+            } else if ("level" in lower) {
+                lvl = parsed.coerceIn(0, 127)
+            }
+        }
+        return lvl to ov
+    }
+
+    fun parseAw8624LraOhm(raw: String?): Float? {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        val num = Regex("(\\d+)").find(clean)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        if (num <= 0) return null
+        return num / 1000f
+    }
+
+    fun parseAw8624VbatMv(raw: String?): Int? {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        val num = Regex("(\\d+)").find(clean)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return if (num in 2500..5000) num else null
+    }
+
+    fun parseAw8624F0Hz(raw: String?): Float? {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        val afterEq = if ('=' in clean) clean.substringAfterLast('=').trim() else clean
+        val num = Regex("(\\d+)").find(afterEq)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        if (num <= 0) return null
+        return if (num > 500) num / 10f else num.toFloat()
+    }
+
+    fun parseAw8624RecoverAttempts(raw: String?): Int {
+        val parts = raw?.trim()?.split(Regex("\\s+")).orEmpty()
+        return if (parts.size >= 2) parts[1].toIntOrNull() ?: 0
+        else parts.firstOrNull()?.toIntOrNull() ?: 0
+    }
+
+    fun clampUlevel(v: Int): Int = v.coerceIn(0, 128)
+    fun clampGain(v: Int): Int = v.coerceIn(0, 255)
+    fun clampBrakeCycles(v: Int): Int = v.coerceIn(0, 7)
+    fun clampContDrv(v: Int): Int = v.coerceIn(20, 127)
+    fun clampIntensity(v: Int): Int = v.coerceIn(0, 3)
+
+    fun ulevelToPercent(ulevel: Int): Int =
+        ((clampUlevel(ulevel) * 100f) / 128f).roundToInt().coerceIn(0, 100)
+
+    fun percentToUlevel(pct: Int): Int =
+        ((pct.coerceIn(0, 100) * 128f) / 100f).roundToInt().coerceIn(0, 128)
+
+    fun gainToPercent(gain: Int): Int =
+        ((clampGain(gain) * 100f) / 128f).roundToInt().coerceIn(0, 199)
+
+    fun percentToGain(pct: Int): Int =
+        ((pct.coerceIn(0, 199) * 128f) / 100f).roundToInt().coerceIn(0, 255)
 }
