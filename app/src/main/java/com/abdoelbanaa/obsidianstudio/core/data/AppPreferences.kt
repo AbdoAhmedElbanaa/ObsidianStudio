@@ -1,0 +1,92 @@
+package com.abdoelbanaa.obsidianstudio.core.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.abdoelbanaa.obsidianstudio.core.model.AppLanguage
+import com.abdoelbanaa.obsidianstudio.core.model.AppThemeMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class UserSettings(
+    val language: AppLanguage = AppLanguage.ARABIC,
+    val themeMode: AppThemeMode = AppThemeMode.OBSIDIAN_DARK,
+    val pollIntervalMs: Long = 1000L,
+    val activeProfileId: String = "stock_obsidian",
+    val applyOnBoot: Boolean = false,
+    val bootDelaySeconds: Int = 20,
+    val bootLoopGuardTripped: Boolean = false,
+    val monitorServiceEnabled: Boolean = false,
+    val chargeGuardEnabled: Boolean = false,
+    val chargeStopPct: Int = 80,
+    val chargeResumePct: Int = 75,
+    val chargeMaxTempC: Float = 42f,
+    val perAppEnabled: Boolean = false,
+    val sysfsBookmarks: Set<String> = DEFAULT_BOOKMARKS
+) {
+    companion object {
+        val DEFAULT_BOOKMARKS = setOf(
+            "/sys/devices/system/cpu/cpufreq/policy0/scaling_governor",
+            "/sys/devices/system/cpu/cpufreq/policy6/scaling_governor",
+            "/sys/class/kgsl/kgsl-3d0/devfreq/governor",
+            "/sys/kernel/mm/lru_gen/enabled",
+            "/proc/sys/vm/swappiness",
+            "/proc/sys/net/ipv4/tcp_congestion_control",
+            "/sys/devices/platform/kcal_ctrl.0/kcal"
+        )
+    }
+}
+
+class AppPreferences(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("obsidian_studio_prefs", Context.MODE_PRIVATE)
+
+    private val _settings = MutableStateFlow(readAll())
+    val settings: StateFlow<UserSettings> = _settings.asStateFlow()
+
+    private fun readAll(): UserSettings = UserSettings(
+        language = AppLanguage.fromCode(prefs.getString("language", AppLanguage.ARABIC.code)),
+        themeMode = AppThemeMode.fromCode(prefs.getString("theme_mode", AppThemeMode.OBSIDIAN_DARK.code)),
+        pollIntervalMs = prefs.getLong("poll_interval_ms", 1000L).coerceIn(500L, 5000L),
+        activeProfileId = prefs.getString("active_profile_id", "stock_obsidian") ?: "stock_obsidian",
+        applyOnBoot = prefs.getBoolean("apply_on_boot", false),
+        bootDelaySeconds = prefs.getInt("boot_delay_sec", 20).coerceIn(5, 60),
+        bootLoopGuardTripped = prefs.getBoolean("boot_guard_tripped", false),
+        monitorServiceEnabled = prefs.getBoolean("monitor_service", false),
+        chargeGuardEnabled = prefs.getBoolean("charge_guard_enabled", false),
+        chargeStopPct = prefs.getInt("charge_stop_pct", 80).coerceIn(50, 99),
+        chargeResumePct = prefs.getInt("charge_resume_pct", 75).coerceIn(40, 95),
+        chargeMaxTempC = prefs.getFloat("charge_max_temp_c", 42f).coerceIn(35f, 50f),
+        perAppEnabled = prefs.getBoolean("per_app_enabled", false),
+        sysfsBookmarks = prefs.getStringSet("sysfs_bookmarks", UserSettings.DEFAULT_BOOKMARKS)
+            ?: UserSettings.DEFAULT_BOOKMARKS
+    )
+
+    fun update(transform: (UserSettings) -> UserSettings) {
+        val next = transform(_settings.value)
+        prefs.edit()
+            .putString("language", next.language.code)
+            .putString("theme_mode", next.themeMode.code)
+            .putLong("poll_interval_ms", next.pollIntervalMs)
+            .putString("active_profile_id", next.activeProfileId)
+            .putBoolean("apply_on_boot", next.applyOnBoot)
+            .putInt("boot_delay_sec", next.bootDelaySeconds)
+            .putBoolean("boot_guard_tripped", next.bootLoopGuardTripped)
+            .putBoolean("monitor_service", next.monitorServiceEnabled)
+            .putBoolean("charge_guard_enabled", next.chargeGuardEnabled)
+            .putInt("charge_stop_pct", next.chargeStopPct)
+            .putInt("charge_resume_pct", next.chargeResumePct)
+            .putFloat("charge_max_temp_c", next.chargeMaxTempC)
+            .putBoolean("per_app_enabled", next.perAppEnabled)
+            .putStringSet("sysfs_bookmarks", next.sysfsBookmarks)
+            .apply()
+        _settings.value = next
+    }
+
+    fun isBootAttemptPending(): Boolean = prefs.getBoolean("boot_attempt_pending", false)
+
+    fun setBootAttemptPending(pending: Boolean) {
+        prefs.edit().putBoolean("boot_attempt_pending", pending).apply()
+    }
+}

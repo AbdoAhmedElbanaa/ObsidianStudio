@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Obsidian Studio</string>
+    <string name="tile_profile_label">Obsidian Profile</string>
+    <string name="tile_charge_label">Charge Bypass</string>
+    <string name="notif_channel_monitor">Hardware &amp; Charge Guard</string>
+    <string name="notif_channel_boot">Apply on Boot Guard</string>
+</resources>

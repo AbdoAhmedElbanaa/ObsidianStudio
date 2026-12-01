@@ -1,0 +1,14 @@
+// Optional template to bundle Obsidian Studio as a prebuilt app inside device/xiaomi/miatoll/
+// Copy ObsidianStudio-release.apk alongside this file renamed to Android.bp and add
+// "ObsidianStudio" to PRODUCT_PACKAGES in atoll.mk.
+
+android_app_import {
+    name: "ObsidianStudio",
+    apk: "ObsidianStudio-release.apk",
+    presigned: true,
+    preprocessed: true,
+    dex_preopt: {
+        enabled: false,
+    },
+    product_specific: true,
+}

@@ -1,0 +1,419 @@
+package com.abdoelbanaa.obsidianstudio.core.model
+
+import kotlinx.serialization.Serializable
+
+enum class AppLanguage(val code: String) {
+    SYSTEM("system"),
+    ARABIC("ar"),
+    ENGLISH("en");
+
+    companion object {
+        fun fromCode(code: String?): AppLanguage =
+            entries.firstOrNull { it.code == code } ?: SYSTEM
+    }
+}
+
+enum class AppThemeMode(val code: String) {
+    OBSIDIAN_DARK("obsidian_dark"),
+    AMOLED_BLACK("amoled_black"),
+    DYNAMIC_SYSTEM("dynamic_system"),
+    LIGHT("light");
+
+    companion object {
+        fun fromCode(code: String?): AppThemeMode =
+            entries.firstOrNull { it.code == code } ?: OBSIDIAN_DARK
+    }
+}
+
+@Serializable
+data class CoreTelemetry(
+    val cpuId: Int,
+    val clusterId: Int,
+    val online: Boolean,
+    val curFreqKhz: Int,
+    val maxFreqKhz: Int,
+    val loadPercent: Float
+)
+
+@Serializable
+data class PsiMetric(
+    val someAvg10: Float = 0f,
+    val someAvg60: Float = 0f,
+    val fullAvg10: Float = 0f,
+    val fullAvg60: Float = 0f
+)
+
+@Serializable
+data class ThermalZoneInfo(
+    val id: Int,
+    val path: String,
+    val type: String,
+    val tempC: Float,
+    val policy: String = "",
+    val availablePolicies: List<String> = emptyList()
+)
+
+@Serializable
+data class HardwareSnapshot(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val rootGranted: Boolean = false,
+    val kernelVersion: String = "",
+    val isObsidianKernel: Boolean = false,
+    val cores: List<CoreTelemetry> = emptyList(),
+    val littleGov: String = "schedutil",
+    val bigGov: String = "schedutil",
+    val littleCurKhz: Int = 0,
+    val littleMaxKhz: Int = 1804800,
+    val bigCurKhz: Int = 0,
+    val bigMaxKhz: Int = 2323200,
+    val cpuTotalLoadPct: Float = 0f,
+    val gpuFreqMhz: Int = 0,
+    val gpuMaxFreqMhz: Int = 825,
+    val gpuBusyPct: Float = 0f,
+    val gpuTempC: Float = 0f,
+    val gpuGov: String = "msm-adreno-tz",
+    val ramTotalMb: Int = 0,
+    val ramUsedMb: Int = 0,
+    val ramAvailableMb: Int = 0,
+    val ramCachedMb: Int = 0,
+    val zramDiskMb: Int = 0,
+    val zramOrigMb: Float = 0f,
+    val zramComprMb: Float = 0f,
+    val zramMemUsedMb: Float = 0f,
+    val zramRatio: Float = 0f,
+    val zramAlgo: String = "lz4",
+    val mglruEnabled: Boolean = false,
+    val psiCpu: PsiMetric = PsiMetric(),
+    val psiMem: PsiMetric = PsiMetric(),
+    val psiIo: PsiMetric = PsiMetric(),
+    val batteryPct: Int = 0,
+    val batteryStatus: String = "Unknown",
+    val batteryHealth: String = "Good",
+    val batteryTempC: Float = 0f,
+    val batteryVoltageMv: Int = 0,
+    val batteryCurrentMa: Int = 0,
+    val batteryPowerW: Float = 0f,
+    val chargerType: String = "None",
+    val batteryCycles: Int = 0,
+    val batteryChargeFullMah: Int = 0,
+    val batteryDesignMah: Int = 5020,
+    val batteryHealthPct: Float = 0f,
+    val chargingSuspended: Boolean = false,
+    val maxChargeCurrentMa: Int = 0,
+    val hottestTempC: Float = 0f,
+    val hottestZoneName: String = "",
+    val topThermals: List<ThermalZoneInfo> = emptyList(),
+    val netRxKbps: Float = 0f,
+    val netTxKbps: Float = 0f,
+    val uptimeMs: Long = 0L,
+    val deepSleepMs: Long = 0L,
+    val deepSleepPct: Float = 0f,
+    val ksuActive: Boolean = false,
+    val susfsActive: Boolean = false,
+    val nomountActive: Boolean = false
+)
+
+@Serializable
+data class FreqResidency(
+    val freqKhz: Int,
+    val timeMs: Long,
+    val percent: Float
+)
+
+@Serializable
+data class CpuClusterState(
+    val policyId: Int,
+    val labelEn: String,
+    val labelAr: String,
+    val coreIds: List<Int>,
+    val curFreqKhz: Int,
+    val minFreqKhz: Int,
+    val maxFreqKhz: Int,
+    val hwMinKhz: Int,
+    val hwMaxKhz: Int,
+    val availableFreqsKhz: List<Int>,
+    val governor: String,
+    val availableGovernors: List<String>,
+    val governorParams: Map<String, String>,
+    val timeInState: List<FreqResidency>
+)
+
+@Serializable
+data class StuneGroupState(
+    val name: String,
+    val path: String,
+    val boost: Int,
+    val preferIdle: Boolean
+)
+
+@Serializable
+data class UclampGroupState(
+    val name: String,
+    val path: String,
+    val minPct: String,
+    val maxPct: String
+)
+
+@Serializable
+data class CpuFullState(
+    val clusters: List<CpuClusterState> = emptyList(),
+    val coreOnline: Map<Int, Boolean> = emptyMap(),
+    val cpuidleGov: String = "",
+    val availableCpuidleGovs: List<String> = emptyList(),
+    val inputBoostSupported: Boolean = false,
+    val inputBoostMs: Int = 0,
+    val inputBoostFreq: String = "",
+    val schedBoostOnInput: Int = 0,
+    val msmPerfSupported: Boolean = false,
+    val msmPerfMinFreq: String = "",
+    val msmPerfMaxFreq: String = "",
+    val stuneGroups: List<StuneGroupState> = emptyList(),
+    val uclampGroups: List<UclampGroupState> = emptyList(),
+    val schedSysctls: Map<String, String> = emptyMap()
+)
+
+@Serializable
+data class DevfreqBusState(
+    val name: String,
+    val path: String,
+    val curFreq: Long,
+    val minFreq: Long,
+    val maxFreq: Long,
+    val governor: String,
+    val availableGovernors: List<String>,
+    val availableFreqs: List<Long>
+)
+
+@Serializable
+data class GpuDevfreqState(
+    val supported: Boolean = false,
+    val model: String = "Adreno 618",
+    val curClockMhz: Int = 0,
+    val minClockMhz: Int = 0,
+    val maxClockMhz: Int = 0,
+    val availableFreqsMhz: List<Int> = emptyList(),
+    val busyPct: Float = 0f,
+    val tempC: Float = 0f,
+    val minPwrlevel: Int = 0,
+    val maxPwrlevel: Int = 0,
+    val thermalPwrlevel: Int = 0,
+    val numPwrlevels: Int = 0,
+    val governor: String = "",
+    val availableGovernors: List<String> = emptyList(),
+    val idleTimer: Int = 80,
+    val pwrscale: Boolean = true,
+    val throttling: Boolean = true,
+    val busSplit: Boolean = true,
+    val forceClkOn: Boolean = false,
+    val forceBusOn: Boolean = false,
+    val forceRailOn: Boolean = false,
+    val forceNoNap: Boolean = false,
+    val resetCount: Int = 0,
+    val devfreqBuses: List<DevfreqBusState> = emptyList()
+)
+
+@Serializable
+data class MemoryZramState(
+    val totalRamMb: Int = 0,
+    val availableRamMb: Int = 0,
+    val cachedRamMb: Int = 0,
+    val swapTotalMb: Int = 0,
+    val swapFreeMb: Int = 0,
+    val zramSupported: Boolean = false,
+    val zramDiskSizeMb: Int = 0,
+    val zramAlgo: String = "lz4",
+    val availableZramAlgos: List<String> = emptyList(),
+    val zramOrigMb: Float = 0f,
+    val zramComprMb: Float = 0f,
+    val zramMemUsedMb: Float = 0f,
+    val zramMaxUsedMb: Float = 0f,
+    val zramSamePages: Long = 0L,
+    val zramRatio: Float = 0f,
+    val mglruSupported: Boolean = false,
+    val mglruMask: Int = 0,
+    val mglruMinTtlMs: Int = 0,
+    val psiCpu: PsiMetric = PsiMetric(),
+    val psiMem: PsiMetric = PsiMetric(),
+    val psiIo: PsiMetric = PsiMetric(),
+    val vmParams: Map<String, String> = emptyMap()
+)
+
+@Serializable
+data class DisplayHapticsState(
+    val kcalSupported: Boolean = false,
+    val kcalEnabled: Boolean = true,
+    val kcalRed: Int = 256,
+    val kcalGreen: Int = 256,
+    val kcalBlue: Int = 256,
+    val kcalMin: Int = 35,
+    val kcalSat: Int = 255,
+    val kcalVal: Int = 255,
+    val kcalCont: Int = 255,
+    val kcalHue: Int = 0,
+    val antiFlickerSupported: Boolean = false,
+    val antiFlickerMode: Int = 0,
+    val antiFlickerDc: Int = 0,
+    val antiFlickerThreshold: Int = 0,
+    val antiFlickerStatus: String = "",
+    val panelInfo: String = "",
+    val brightness: Int = 0,
+    val maxBrightness: Int = 4095,
+    val hapticSupported: Boolean = false,
+    val hapticPath: String = "",
+    val hapticGain: String = "",
+    val hapticUlevel: String = "",
+    val hapticF0: String = "",
+    val hapticLraResistance: String = "",
+    val hapticVbatComp: String = ""
+)
+
+@Serializable
+data class BlockDeviceState(
+    val name: String,
+    val path: String,
+    val scheduler: String,
+    val availableSchedulers: List<String>,
+    val readAheadKb: Int,
+    val nrRequests: Int,
+    val ioStats: Boolean,
+    val addRandom: Boolean,
+    val rqAffinity: Int,
+    val nomerges: Int
+)
+
+@Serializable
+data class F2fsNodeState(
+    val name: String,
+    val path: String,
+    val gcUrgent: Int,
+    val discardGranularity: Int,
+    val cpInterval: Int
+)
+
+@Serializable
+data class StorageNetworkState(
+    val blockDevices: List<BlockDeviceState> = emptyList(),
+    val f2fsNodes: List<F2fsNodeState> = emptyList(),
+    val tcpCongestion: String = "cubic",
+    val availableTcpCongestions: List<String> = emptyList(),
+    val defaultQdisc: String = "",
+    val netSysctls: Map<String, String> = emptyMap(),
+    val bpfJitEnabled: String = "",
+    val wireGuardInterfaces: List<String> = emptyList(),
+    val rxTotalMb: Float = 0f,
+    val txTotalMb: Float = 0f
+)
+
+@Serializable
+data class ThermalFullState(
+    val zones: List<ThermalZoneInfo> = emptyList(),
+    val xiaomiSconfigSupported: Boolean = false,
+    val xiaomiSconfig: Int = 0
+)
+
+@Serializable
+data class ObsidianIntegrityState(
+    val kernelBanner: String = "",
+    val utsRelease: String = "",
+    val isObsidianKernel: Boolean = false,
+    val rootGranted: Boolean = false,
+    val suVersion: String = "",
+    val ksuDetected: Boolean = false,
+    val susfsVersion: String = "",
+    val susfsFeatures: List<String> = emptyList(),
+    val nomountDetected: Boolean = false,
+    val selinuxEnforcing: Boolean = true,
+    val entropyAvail: Int = 0,
+    val printkLevel: String = "",
+    val availableGovernors: List<String> = emptyList(),
+    val deviceModel: String = "",
+    val socHardware: String = ""
+)
+
+@Serializable
+data class KernelProfile(
+    val id: String,
+    val nameEn: String,
+    val nameAr: String,
+    val descriptionEn: String,
+    val descriptionAr: String,
+    val category: String, // gaming, dev, smooth, battery, stock, custom
+    val isBuiltIn: Boolean = false,
+    val knobs: Map<String, String> = emptyMap(),
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class PerAppRule(
+    val packageName: String,
+    val appLabel: String,
+    val profileId: String,
+    val enabled: Boolean = true
+)
+
+@Serializable
+data class TelemetrySample(
+    val id: Long = 0L,
+    val timestampMs: Long,
+    val batteryPct: Int,
+    val currentMa: Int,
+    val voltageMv: Int,
+    val tempC: Float,
+    val cpuLoadPct: Float,
+    val gpuBusyPct: Float,
+    val hottestTempC: Float,
+    val screenOn: Boolean,
+    val charging: Boolean
+)
+
+@Serializable
+data class WakelockEntry(
+    val name: String,
+    val activeCount: Long,
+    val totalTimeMs: Long
+)
+
+@Serializable
+data class BatteryAnalyticsSummary(
+    val sotMinutes: Int = 0,
+    val screenOffMinutes: Int = 0,
+    val deepSleepPct: Float = 0f,
+    val activeDrainPctPerHr: Float = 0f,
+    val idleDrainPctPerHr: Float = 0f,
+    val avgActiveCurrentMa: Int = 0,
+    val avgIdleCurrentMa: Int = 0,
+    val peakTempC: Float = 0f,
+    val avgTempC: Float = 0f,
+    val sampleCount: Int = 0,
+    val wakelocks: List<WakelockEntry> = emptyList()
+)
+
+@Serializable
+data class ChangeAuditEntry(
+    val timestampMs: Long,
+    val path: String,
+    val oldValue: String,
+    val newValue: String,
+    val success: Boolean,
+    val label: String = ""
+)
+
+@Serializable
+data class SavedReportMeta(
+    val id: Long = 0L,
+    val title: String,
+    val reportType: String,
+    val createdAtMs: Long,
+    val markdownPath: String,
+    val jsonPath: String,
+    val htmlPath: String,
+    val summaryText: String
+)
+
+@Serializable
+data class DmesgLine(
+    val index: Int,
+    val level: String, // E, W, I, D
+    val timestamp: String,
+    val message: String
+)

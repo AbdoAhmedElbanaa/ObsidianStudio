@@ -1,0 +1,92 @@
+package com.abdoelbanaa.obsidianstudio.core.kernel
+
+object KernelPaths {
+    // CPUFreq (miatoll SM6250: policy0 = LITTLE 0..5, policy6 = BIG 6..7)
+    const val CPU_ROOT = "/sys/devices/system/cpu"
+    const val CPUFREQ_ROOT = "/sys/devices/system/cpu/cpufreq"
+    const val CPUIDLE_GOV = "/sys/devices/system/cpu/cpuidle/current_governor"
+    const val CPUIDLE_AVAIL = "/sys/devices/system/cpu/cpuidle/available_governors"
+
+    // CPU Boost & MSM Performance
+    const val CPU_BOOST_DIR = "/sys/module/cpu_boost/parameters"
+    const val CPU_BOOST_MS = "$CPU_BOOST_DIR/input_boost_ms"
+    const val CPU_BOOST_FREQ = "$CPU_BOOST_DIR/input_boost_freq"
+    const val CPU_BOOST_SCHED = "$CPU_BOOST_DIR/sched_boost_on_input"
+
+    const val MSM_PERF_DIR = "/sys/module/msm_performance/parameters"
+    const val MSM_PERF_MIN = "$MSM_PERF_DIR/cpu_min_freq"
+    const val MSM_PERF_MAX = "$MSM_PERF_DIR/cpu_max_freq"
+
+    // SchedTune & UCLAMP
+    const val STUNE_ROOT = "/dev/stune"
+    const val CPUCTL_ROOT = "/dev/cpuctl"
+
+    // GPU Adreno 618 KGSL
+    const val KGSL_ROOT = "/sys/class/kgsl/kgsl-3d0"
+    const val KGSL_DEVFREQ = "$KGSL_ROOT/devfreq"
+    const val DEVFREQ_ROOT = "/sys/class/devfreq"
+
+    // Memory, ZRAM, MGLRU, PSI
+    const val PROC_MEMINFO = "/proc/meminfo"
+    const val ZRAM0 = "/sys/block/zram0"
+    const val MGLRU_ENABLED = "/sys/kernel/mm/lru_gen/enabled"
+    const val MGLRU_MIN_TTL = "/sys/kernel/mm/lru_gen/min_ttl_ms"
+    const val VM_ROOT = "/proc/sys/vm"
+    const val DROP_CACHES = "/proc/sys/vm/drop_caches"
+    const val PSI_CPU = "/proc/pressure/cpu"
+    const val PSI_MEM = "/proc/pressure/memory"
+    const val PSI_IO = "/proc/pressure/io"
+
+    // Display KCAL & Anti-Flicker
+    const val KCAL_ROOT = "/sys/devices/platform/kcal_ctrl.0"
+    const val ANTI_FLICKER_ROOT = "/sys/devices/platform/anti_flicker"
+    val PANEL_INFO_CANDIDATES = listOf(
+        "/sys/class/drm/card0-DSI-1/panel_info",
+        "/sys/devices/platform/soc/soc:qcom,dsi-display-primary/panel_info"
+    )
+    val BACKLIGHT_CANDIDATES = listOf(
+        "/sys/class/backlight/panel0-backlight",
+        "/sys/class/backlight/wled:backlight"
+    )
+
+    // AW8624 Haptics
+    val HAPTIC_CANDIDATES = listOf(
+        "/sys/class/leds/vibrator",
+        "/sys/bus/i2c/drivers/aw8624_haptic/3-005a",
+        "/sys/bus/i2c/drivers/aw8624_haptic/2-005a",
+        "/sys/bus/i2c/drivers/aw8624_haptic/1-005a",
+        "/sys/bus/i2c/drivers/aw8624_haptic/0-005a",
+        "/sys/devices/platform/soc/a8c000.i2c/i2c-3/3-005a"
+    )
+
+    // Storage & F2FS
+    val BLOCK_CANDIDATES = listOf("sda", "sde", "sdb", "sdc", "mmcblk0")
+    const val F2FS_ROOT = "/sys/fs/f2fs"
+
+    // Battery & Power Supply
+    const val BATTERY_ROOT = "/sys/class/power_supply/battery"
+    const val USB_ROOT = "/sys/class/power_supply/usb"
+    const val BMS_ROOT = "/sys/class/power_supply/bms"
+
+    // Thermal
+    const val THERMAL_ROOT = "/sys/class/thermal"
+    const val XIAOMI_THERMAL_SCONFIG = "/sys/class/thermal/thermal_message/sconfig"
+
+    // Network
+    const val TCP_CONG = "/proc/sys/net/ipv4/tcp_congestion_control"
+    const val TCP_AVAIL_CONG = "/proc/sys/net/ipv4/tcp_available_congestion_control"
+    const val DEFAULT_QDISC = "/proc/sys/net/core/default_qdisc"
+    const val BPF_JIT_ENABLE = "/proc/sys/net/core/bpf_jit_enable"
+    const val PROC_NET_DEV = "/proc/net/dev"
+
+    // Kernel & Security
+    const val PROC_VERSION = "/proc/version"
+    const val PROC_OSRELEASE = "/proc/sys/kernel/osrelease"
+    const val SELINUX_ENFORCE = "/sys/fs/selinux/enforce"
+    const val ENTROPY_AVAIL = "/proc/sys/kernel/random/entropy_avail"
+    const val PRINTK = "/proc/sys/kernel/printk"
+    const val WAKEUP_SOURCES = "/sys/kernel/debug/wakeup_sources"
+
+    fun policyDir(policyId: Int) = "$CPUFREQ_ROOT/policy$policyId"
+    fun policyGovDir(policyId: Int, governor: String) = "$CPUFREQ_ROOT/policy$policyId/$governor"
+}

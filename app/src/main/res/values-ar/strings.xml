@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Obsidian Studio</string>
+    <string name="tile_profile_label">بروفايل Obsidian</string>
+    <string name="tile_charge_label">تجاوز الشحن</string>
+    <string name="notif_channel_monitor">مراقب العتاد وحارس الشحن</string>
+    <string name="notif_channel_boot">حماية التطبيق عند الإقلاع</string>
+</resources>

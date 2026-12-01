@@ -1,0 +1,227 @@
+package com.abdoelbanaa.obsidianstudio.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.abdoelbanaa.obsidianstudio.ui.ObsidianViewModel
+import com.abdoelbanaa.obsidianstudio.ui.components.ObsidianIcons
+import com.abdoelbanaa.obsidianstudio.ui.theme.LocalIsArabic
+import com.abdoelbanaa.obsidianstudio.ui.theme.ObsidianPalette
+import com.abdoelbanaa.obsidianstudio.ui.theme.t
+
+enum class TuningSection {
+    HUB,
+    CPU_GOVERNORS,
+    GPU_DEVFREQ,
+    MEMORY_ZRAM,
+    DISPLAY_HAPTICS,
+    STORAGE_NETWORK,
+    THERMAL,
+    INTEGRITY_RAW
+}
+
+private data class TuningHubCard(
+    val section: TuningSection,
+    val titleAr: String,
+    val titleEn: String,
+    val descAr: String,
+    val descEn: String,
+    val keywords: String,
+    val icon: ImageVector,
+    val accent: Color
+)
+
+@Composable
+fun TuningHubScreen(
+    vm: ObsidianViewModel,
+    activeSection: TuningSection,
+    onSelectSection: (TuningSection) -> Unit
+) {
+    when (activeSection) {
+        TuningSection.HUB -> TuningHubOverview(vm, onSelectSection)
+        TuningSection.CPU_GOVERNORS -> CpuTuningScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
+        TuningSection.GPU_DEVFREQ -> GpuDevfreqScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
+        TuningSection.MEMORY_ZRAM -> MemoryZramScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
+        TuningSection.DISPLAY_HAPTICS -> DisplayHapticsScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
+        TuningSection.STORAGE_NETWORK -> StorageNetworkScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
+        TuningSection.THERMAL -> ThermalScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
+        TuningSection.INTEGRITY_RAW -> IntegrityAndRawExplorerScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
+    }
+}
+
+@Composable
+private fun TuningHubOverview(
+    vm: ObsidianViewModel,
+    onSelectSection: (TuningSection) -> Unit
+) {
+    val snap by vm.snapshot.collectAsState()
+    val isAr = LocalIsArabic.current
+    var query by remember { mutableStateOf("") }
+
+    val cards = remember(snap.littleGov, snap.bigGov, snap.gpuGov, snap.zramAlgo, snap.hottestTempC) {
+        listOf(
+            TuningHubCard(
+                section = TuningSection.CPU_GOVERNORS,
+                titleAr = "المعالج والـ 14 Governor والمجدول",
+                titleEn = "CPU, 14 Governors & Scheduler",
+                descAr = "LITTLE: ${snap.littleGov} · BIG: ${snap.bigGov} · تحكم كامل بكل Parameters وBoost وIdle وSchedTune وUCLAMP",
+                descEn = "LITTLE: ${snap.littleGov} · BIG: ${snap.bigGov} · Full per-governor params, Boost, Idle, SchedTune & UCLAMP",
+                keywords = "cpu governor gaming devkit schedhorizon pixutil schedsave elementalx alucard schedutil interactive ondemand boost idle uclamp stune freq معالج تردد",
+                icon = ObsidianIcons.Cpu,
+                accent = ObsidianPalette.Amethyst
+            ),
+            TuningHubCard(
+                section = TuningSection.GPU_DEVFREQ,
+                titleAr = "المعالج الرسومي Adreno 618 وDevfreq",
+                titleEn = "GPU Adreno 618 & Devfreq Buses",
+                descAr = "${snap.gpuFreqMhz} MHz · ${snap.gpuGov} · مستويات الطاقة، الثبات للألعاب، ونواقل الذاكرة DDR/LLCC",
+                descEn = "${snap.gpuFreqMhz} MHz · ${snap.gpuGov} · Power levels, gaming locks & DDR/LLCC bus governors",
+                keywords = "gpu adreno kgsl devfreq pwrlevel throttling bus ddr llcc رسومي جرافيك",
+                icon = ObsidianIcons.Gpu,
+                accent = ObsidianPalette.Coral
+            ),
+            TuningHubCard(
+                section = TuningSection.MEMORY_ZRAM,
+                titleAr = "الذاكرة وZRAM وMGLRU وPSI",
+                titleEn = "Memory, ZRAM, MGLRU & VM",
+                descAr = "ZRAM ${snap.zramDiskMb}MB (${snap.zramAlgo}) · MGLRU · swappiness · vfs_cache · drop caches",
+                descEn = "ZRAM ${snap.zramDiskMb}MB (${snap.zramAlgo}) · MGLRU bitmask · PSI stalls · Full VM sysctls",
+                keywords = "ram memory zram lz4 lz4kd lz4hc mglru lru_gen vm swappiness dirty psi ذاكرة رام",
+                icon = ObsidianIcons.Memory,
+                accent = ObsidianPalette.Cyan
+            ),
+            TuningHubCard(
+                section = TuningSection.DISPLAY_HAPTICS,
+                titleAr = "الشاشة (KCAL وAnti-Flicker) والاهتزاز AW8624",
+                titleEn = "Display (KCAL / DC Dimming) & AW8624 Haptics",
+                descAr = "معايرة ألوان RGB والتشبع والسطوع مع معاينة حية، مانع الوميض، وضبط واختبار محرك الاهتزاز",
+                descEn = "Live RGB/Saturation/Contrast KCAL calibration, Anti-Flicker DC dimming & AW8624 haptic gain/tester",
+                keywords = "display screen kcal color rgb saturation anti flicker dc dimming haptic vibrator aw8624 شاشة الوان اهتزاز",
+                icon = ObsidianIcons.Display,
+                accent = ObsidianPalette.Emerald
+            ),
+            TuningHubCard(
+                section = TuningSection.STORAGE_NETWORK,
+                titleAr = "التخزين والـ I/O وF2FS والشبكة TCP",
+                titleEn = "Storage I/O, F2FS & TCP Network",
+                descAr = "مجدول الإدخال/الإخراج CFQ/Noop وRead-Ahead وFSTRIM + خوارزمية TCP BBR/Westwood/Cubic وBPF وWireGuard",
+                descEn = "Block schedulers, read_ahead_kb, F2FS GC, FSTRIM + TCP BBR/Cubic/Westwood, qdisc, BPF & WireGuard",
+                keywords = "storage io scheduler cfq noop f2fs fstrim network tcp bbr cubic westwood wireguard bpf تخزين شبكة نت",
+                icon = ObsidianIcons.Storage,
+                accent = ObsidianPalette.Amber
+            ),
+            TuningHubCard(
+                section = TuningSection.THERMAL,
+                titleAr = "الحرارة ومصفوفة المستشعرات",
+                titleEn = "Thermal Matrix & Sensor Control",
+                descAr = "أعلى حرارة الآن: ${"%.1f".format(snap.hottestTempC)}°C · عرض كل thermal_zones وتعديل حاكم الحرارة وXiaomi sconfig",
+                descEn = "Peak now: ${"%.1f".format(snap.hottestTempC)}°C · All thermal_zones, zone governors & Xiaomi sconfig profiles",
+                keywords = "thermal temp sensor sconfig throttling step_wise حرارة مستشعر",
+                icon = ObsidianIcons.Thermal,
+                accent = ObsidianPalette.Coral
+            ),
+            TuningHubCard(
+                section = TuningSection.INTEGRITY_RAW,
+                titleAr = "أمان Obsidian وKazeSU/SuSFS ومتصفح sysfs الخام",
+                titleEn = "Obsidian Integrity, KazeSU/SuSFS & Raw Sysfs",
+                descAr = "فحص حالة KazeSU وSuSFS وNoMount وSELinux + متصفح وتعديل أي مسار /sys أو /proc/sys ومشغّل السكربتات",
+                descEn = "KazeSU, SuSFS, NoMount, SELinux inspector + Raw /sys & /proc/sys explorer, bookmarks & shell runner",
+                keywords = "ksu kazesu susfs nomount selinux sysfs sysctl raw script terminal shell روت امان سكربت",
+                icon = ObsidianIcons.Shield,
+                accent = ObsidianPalette.Amethyst
+            )
+        )
+    }
+
+    val filtered = remember(query, cards) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) cards
+        else cards.filter {
+            it.titleAr.lowercase().contains(q) ||
+                it.titleEn.lowercase().contains(q) ||
+                it.keywords.contains(q)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = t("مركز التحكم الكامل بالكيرنل", "Kernel Control Hub"),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(20.dp),
+                    placeholder = {
+                        Text(t("ابحث في كل الأقسام (gaming, zram, kcal, bbr...)", "Search all subsystems (gaming, zram, kcal, bbr...)"))
+                    }
+                )
+            }
+        }
+
+        items(filtered) { card ->
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .clickable { onSelectSection(card.section) },
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, card.accent.copy(alpha = 0.28f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(card.accent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(card.icon, contentDescription = null, tint = card.accent, modifier = Modifier.size(26.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isAr) card.titleAr else card.titleEn,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (isAr) card.descAr else card.descEn,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(80.dp)) }
+    }
+}

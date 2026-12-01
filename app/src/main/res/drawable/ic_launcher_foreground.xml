@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Faceted Obsidian Crystal / Kernel Core Emblem -->
+    <path android:pathData="M54,22 L78,40 L72,74 L54,86 L36,74 L30,40 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="78"
+                android:endY="86"
+                android:startX="30"
+                android:startY="22"
+                android:type="linear">
+                <item android:color="#A78BFA" android:offset="0" />
+                <item android:color="#6D28D9" android:offset="0.55" />
+                <item android:color="#3B0764" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Upper crystal facet highlight -->
+    <path
+        android:fillColor="#DDD6FE"
+        android:fillAlpha="0.38"
+        android:pathData="M54,22 L78,40 L54,54 L30,40 Z" />
+    <!-- Right shadow facet -->
+    <path
+        android:fillColor="#1E1B4B"
+        android:fillAlpha="0.45"
+        android:pathData="M54,54 L78,40 L72,74 L54,86 Z" />
+    <!-- Glowing inner core pulse diamond -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M54,43 L62,54 L54,65 L46,54 Z" />
+</vector>
