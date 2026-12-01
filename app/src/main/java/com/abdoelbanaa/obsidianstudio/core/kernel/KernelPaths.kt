@@ -5,6 +5,7 @@ object KernelPaths {
     const val CPU_ROOT = "/sys/devices/system/cpu"
     const val CPUFREQ_ROOT = "/sys/devices/system/cpu/cpufreq"
     const val CPUIDLE_GOV = "/sys/devices/system/cpu/cpuidle/current_governor"
+    const val CPUIDLE_GOV_RO = "/sys/devices/system/cpu/cpuidle/current_governor_ro"
     const val CPUIDLE_AVAIL = "/sys/devices/system/cpu/cpuidle/available_governors"
 
     // CPU Boost & MSM Performance

@@ -85,7 +85,9 @@ class KernelRepository {
                 echo "${'$'}c=${'$'}{V:-1}"
             done
             echo "===MISC==="
-            rd "${KernelPaths.CPUIDLE_GOV}"; echo "cpuidle_gov=${'$'}V"
+            rd "${KernelPaths.CPUIDLE_GOV}"
+            [ -z "${'$'}V" ] && rd "${KernelPaths.CPUIDLE_GOV_RO}"
+            echo "cpuidle_gov=${'$'}V"
             rd "${KernelPaths.CPUIDLE_AVAIL}"; echo "cpuidle_avail=${'$'}V"
             echo "boost_ok=$( [ -e ${KernelPaths.CPU_BOOST_MS} ] && echo 1 || echo 0 )"
             rd "${KernelPaths.CPU_BOOST_MS}"; echo "boost_ms=${'$'}V"
@@ -936,7 +938,6 @@ class KernelRepository {
     suspend fun captureLiveKnobsSnapshot(): Map<String, String> = withContext(Dispatchers.IO) {
         val cpu = loadCpuFullState()
         val fixedPaths = listOf(
-            KernelPaths.CPUIDLE_GOV,
             "${KernelPaths.KGSL_ROOT}/devfreq/governor",
             "${KernelPaths.KGSL_ROOT}/min_clock_mhz",
             "${KernelPaths.KGSL_ROOT}/max_clock_mhz",

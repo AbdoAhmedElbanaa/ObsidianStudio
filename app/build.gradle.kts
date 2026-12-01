@@ -13,8 +13,8 @@ android {
         applicationId = "com.abdoelbanaa.obsidianstudio"
         minSdk = 29
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.1.3-ObsidianAI"
+        versionCode = 6
+        versionName = "1.1.4-ObsidianAI"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

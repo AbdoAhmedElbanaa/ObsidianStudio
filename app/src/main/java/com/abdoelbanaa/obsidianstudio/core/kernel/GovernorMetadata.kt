@@ -197,9 +197,9 @@ object GovernorMetadata {
         ),
         GovParamMeta(
             "util_margin", "Utilization Margin", "هامش تعزيز الحمل",
-            "Multiplier in 1/1024 units (1280 = +25% headroom, 1024 = 1.0x).",
-            "معامل تضخيم الحمل بوحدة 1/1024 (1280 = +25% هامش أمان، 1024 = بدون زيادة).",
-            ParamKind.INTEGER, "/1024", 1024, 1792
+            "Capacity utilization multiplier percentage (100 = 1.0x, 135 = +35% headroom; 80–160 in SchedSave).",
+            "معامل تعزيز الحمل المئوي (100 = بدون زيادة، 135 = +35% هامش أداء؛ المدى 80–160 في SchedSave).",
+            ParamKind.PERCENT, "%", 80, 200
         ),
         GovParamMeta(
             "iowait_boost_enable", "I/O Wait Boost", "تعزيز انتظار التخزين",

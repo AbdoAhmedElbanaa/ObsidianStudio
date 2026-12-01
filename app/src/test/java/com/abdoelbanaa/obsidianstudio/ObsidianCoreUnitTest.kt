@@ -146,5 +146,7 @@ class ObsidianCoreUnitTest {
         )
         assertEquals("input_suspend", KernelPaths.BYPASS_CHARGE_NODES.last().substringAfterLast('/'))
         assertEquals("'hello'\\''world'", RootShell.shellQuote("hello'world"))
+        val utilMeta = GovernorMetadata.paramMetaFor("util_margin")
+        assertTrue(utilMeta.minValue in 80..100 && utilMeta.maxValue == 200L)
     }
 }

@@ -31,19 +31,18 @@ class ProfileEngine(
                 "${KernelPaths.policyGovDir(0, "gaming")}/up_rate_limit_us" to "500",
                 "${KernelPaths.policyGovDir(0, "gaming")}/down_rate_limit_us" to "15000",
                 "${KernelPaths.policyGovDir(0, "gaming")}/hispeed_load" to "70",
-                "${KernelPaths.policyGovDir(0, "gaming")}/util_margin" to "1344",
+                "${KernelPaths.policyGovDir(0, "gaming")}/util_margin" to "135",
                 "${KernelPaths.policyGovDir(0, "gaming")}/frame_hold_us" to "40000",
                 "${KernelPaths.policyGovDir(6, "gaming")}/up_rate_limit_us" to "500",
                 "${KernelPaths.policyGovDir(6, "gaming")}/down_rate_limit_us" to "20000",
                 "${KernelPaths.policyGovDir(6, "gaming")}/hispeed_load" to "65",
-                "${KernelPaths.policyGovDir(6, "gaming")}/util_margin" to "1408",
+                "${KernelPaths.policyGovDir(6, "gaming")}/util_margin" to "140",
                 "${KernelPaths.policyGovDir(6, "gaming")}/frame_hold_us" to "50000",
                 "${KernelPaths.KGSL_ROOT}/devfreq/governor" to "msm-adreno-tz",
                 "${KernelPaths.KGSL_ROOT}/throttling" to "0",
                 "${KernelPaths.KGSL_ROOT}/force_no_nap" to "1",
                 KernelPaths.TCP_CONG to "bbr",
-                "${KernelPaths.VM_ROOT}/swappiness" to "60",
-                KernelPaths.CPUIDLE_GOV to "menu"
+                "${KernelPaths.VM_ROOT}/swappiness" to "60"
             )
         ),
         KernelProfile(
@@ -92,29 +91,27 @@ class ProfileEngine(
                 "${KernelPaths.KGSL_ROOT}/force_no_nap" to "0",
                 KernelPaths.TCP_CONG to "bbr",
                 "${KernelPaths.VM_ROOT}/swappiness" to "80",
-                KernelPaths.MGLRU_ENABLED to "7",
-                KernelPaths.CPUIDLE_GOV to "teo"
+                KernelPaths.MGLRU_ENABLED to "7"
             )
         ),
         KernelProfile(
             id = "ultra_battery",
             nameEn = "Ultra Battery",
             nameAr = "توفير بطارية فائق (SchedSave)",
-            descriptionEn = "Activates Obsidian 'schedsave' with soft ceiling + overload escape, TEO cpuidle, and cool GPU power saving.",
-            descriptionAr = "يفعّل حاكم schedsave بسقف مرن ومخرج أمان ضد التهنيج مع cpuidle TEO وتوفير طاقة المعالج الرسومي.",
+            descriptionEn = "Activates Obsidian 'schedsave' with soft ceiling + overload escape and cool GPU power saving.",
+            descriptionAr = "يفعّل حاكم schedsave بسقف مرن ومخرج أمان ضد التهنيج مع توفير طاقة المعالج الرسومي.",
             category = "battery",
             isBuiltIn = true,
             knobs = linkedMapOf(
                 "${KernelPaths.policyDir(0)}/scaling_governor" to "schedsave",
                 "${KernelPaths.policyDir(6)}/scaling_governor" to "schedsave",
                 "${KernelPaths.policyGovDir(0, "schedsave")}/overload_threshold" to "88",
-                "${KernelPaths.policyGovDir(0, "schedsave")}/util_margin" to "1088",
+                "${KernelPaths.policyGovDir(0, "schedsave")}/util_margin" to "105",
                 "${KernelPaths.policyGovDir(6, "schedsave")}/overload_threshold" to "90",
-                "${KernelPaths.policyGovDir(6, "schedsave")}/util_margin" to "1088",
+                "${KernelPaths.policyGovDir(6, "schedsave")}/util_margin" to "105",
                 "${KernelPaths.KGSL_ROOT}/devfreq/governor" to "msm-adreno-tz",
                 "${KernelPaths.KGSL_ROOT}/throttling" to "1",
                 "${KernelPaths.KGSL_ROOT}/force_no_nap" to "0",
-                KernelPaths.CPUIDLE_GOV to "teo",
                 "${KernelPaths.VM_ROOT}/swappiness" to "60"
             )
         ),
@@ -132,8 +129,7 @@ class ProfileEngine(
                 "${KernelPaths.KGSL_ROOT}/devfreq/governor" to "msm-adreno-tz",
                 "${KernelPaths.KGSL_ROOT}/throttling" to "1",
                 "${KernelPaths.KGSL_ROOT}/force_no_nap" to "0",
-                KernelPaths.TCP_CONG to "cubic",
-                KernelPaths.CPUIDLE_GOV to "menu"
+                KernelPaths.TCP_CONG to "cubic"
             )
         )
     )

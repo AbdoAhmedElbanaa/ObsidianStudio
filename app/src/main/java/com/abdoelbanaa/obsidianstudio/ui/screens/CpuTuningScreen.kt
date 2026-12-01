@@ -359,6 +359,9 @@ fun CpuTuningScreen(
                                 vm.writeKernelNode(KernelPaths.CPUIDLE_GOV, gov, "cpuidle governor") { vm.refreshCpu() }
                             }
                         )
+                    } else if (cpu.cpuidleGov.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        StatusPill("CPUIdle: ${cpu.cpuidleGov} (QTI LPM)", ObsidianPalette.Cyan)
                     }
                 }
             }
