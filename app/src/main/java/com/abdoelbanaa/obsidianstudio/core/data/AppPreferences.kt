@@ -2,11 +2,14 @@ package com.abdoelbanaa.obsidianstudio.core.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.abdoelbanaa.obsidianstudio.core.ai.AiConfig
 import com.abdoelbanaa.obsidianstudio.core.model.AppLanguage
 import com.abdoelbanaa.obsidianstudio.core.model.AppThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 data class UserSettings(
     val language: AppLanguage = AppLanguage.ARABIC,
@@ -42,8 +45,28 @@ class AppPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("obsidian_studio_prefs", Context.MODE_PRIVATE)
 
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
     private val _settings = MutableStateFlow(readAll())
     val settings: StateFlow<UserSettings> = _settings.asStateFlow()
+
+    private val _aiConfig = MutableStateFlow(readAiConfig())
+    val aiConfig: StateFlow<AiConfig> = _aiConfig.asStateFlow()
+
+    private fun readAiConfig(): AiConfig {
+        val raw = prefs.getString("ai_config_json", null) ?: return AiConfig()
+        return try {
+            json.decodeFromString<AiConfig>(raw)
+        } catch (_: Throwable) {
+            AiConfig()
+        }
+    }
+
+    fun updateAiConfig(transform: (AiConfig) -> AiConfig) {
+        val next = transform(_aiConfig.value)
+        prefs.edit().putString("ai_config_json", json.encodeToString(next)).apply()
+        _aiConfig.value = next
+    }
 
     private fun readAll(): UserSettings = UserSettings(
         language = AppLanguage.fromCode(prefs.getString("language", AppLanguage.ARABIC.code)),

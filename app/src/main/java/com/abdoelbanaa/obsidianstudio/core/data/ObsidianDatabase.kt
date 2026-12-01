@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.abdoelbanaa.obsidianstudio.core.ai.*
 import com.abdoelbanaa.obsidianstudio.core.model.*
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -72,10 +73,47 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
             )
             """.trimIndent()
         )
+        createAiTables(db)
+    }
+
+    private fun createAiTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS ai_decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp_ms INTEGER NOT NULL,
+                detected_class INTEGER NOT NULL,
+                confidence_pct INTEGER NOT NULL,
+                package_name TEXT NOT NULL,
+                app_label TEXT NOT NULL,
+                action_taken TEXT NOT NULL,
+                details TEXT NOT NULL,
+                inference_us INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_ai_dec_ts ON ai_decisions(timestamp_ms)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS ai_app_memory (
+                package_name TEXT PRIMARY KEY,
+                app_label TEXT NOT NULL,
+                policy TEXT NOT NULL,
+                gaming_bias REAL NOT NULL,
+                compute_bias REAL NOT NULL,
+                accept_count INTEGER NOT NULL,
+                dismiss_count INTEGER NOT NULL,
+                last_seen_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Initial version 1
+        if (oldVersion < 2) {
+            createAiTables(db)
+        }
     }
 
     // --- Telemetry Samples ---
@@ -250,8 +288,122 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
         writableDatabase.delete("saved_reports", "id = ?", arrayOf(id.toString()))
     }
 
+    // --- Obsidian AI Decisions & Online App Memory ---
+
+    fun insertAiDecision(event: AiDecisionEvent): Long {
+        val cv = ContentValues().apply {
+            put("timestamp_ms", event.timestampMs)
+            put("detected_class", event.detectedClass.kernelId)
+            put("confidence_pct", event.confidencePct)
+            put("package_name", event.packageName)
+            put("app_label", event.appLabel)
+            put("action_taken", event.actionTaken)
+            put("details", event.details)
+            put("inference_us", event.inferenceMicros)
+        }
+        val id = writableDatabase.insert("ai_decisions", null, cv)
+        writableDatabase.execSQL(
+            "DELETE FROM ai_decisions WHERE id NOT IN (SELECT id FROM ai_decisions ORDER BY timestamp_ms DESC LIMIT 250)"
+        )
+        return id
+    }
+
+    fun getRecentAiDecisions(limit: Int = 80): List<AiDecisionEvent> {
+        val list = mutableListOf<AiDecisionEvent>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM ai_decisions ORDER BY timestamp_ms DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    AiDecisionEvent(
+                        id = c.getLong(0),
+                        timestampMs = c.getLong(1),
+                        detectedClass = AiWorkloadClass.fromKernelId(c.getInt(2)),
+                        confidencePct = c.getInt(3),
+                        packageName = c.getString(4),
+                        appLabel = c.getString(5),
+                        actionTaken = c.getString(6),
+                        details = c.getString(7),
+                        inferenceMicros = c.getLong(8)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun clearAiDecisions() {
+        writableDatabase.delete("ai_decisions", null, null)
+    }
+
+    fun saveAiAppMemory(entry: AiAppMemoryEntry) {
+        val cv = ContentValues().apply {
+            put("package_name", entry.packageName)
+            put("app_label", entry.appLabel)
+            put("policy", entry.policy.code)
+            put("gaming_bias", entry.gamingBias)
+            put("compute_bias", entry.computeBias)
+            put("accept_count", entry.acceptCount)
+            put("dismiss_count", entry.dismissCount)
+            put("last_seen_ms", entry.lastSeenMs)
+        }
+        writableDatabase.insertWithOnConflict("ai_app_memory", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getAiAppMemory(packageName: String): AiAppMemoryEntry? {
+        if (packageName.isBlank()) return null
+        readableDatabase.rawQuery(
+            "SELECT * FROM ai_app_memory WHERE package_name = ?",
+            arrayOf(packageName)
+        ).use { c ->
+            if (c.moveToFirst()) {
+                return AiAppMemoryEntry(
+                    packageName = c.getString(0),
+                    appLabel = c.getString(1),
+                    policy = AiAppPolicy.fromCode(c.getString(2)),
+                    gamingBias = c.getFloat(3),
+                    computeBias = c.getFloat(4),
+                    acceptCount = c.getInt(5),
+                    dismissCount = c.getInt(6),
+                    lastSeenMs = c.getLong(7)
+                )
+            }
+        }
+        return null
+    }
+
+    fun getAllAiAppMemories(): List<AiAppMemoryEntry> {
+        val list = mutableListOf<AiAppMemoryEntry>()
+        readableDatabase.rawQuery("SELECT * FROM ai_app_memory ORDER BY last_seen_ms DESC", null).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    AiAppMemoryEntry(
+                        packageName = c.getString(0),
+                        appLabel = c.getString(1),
+                        policy = AiAppPolicy.fromCode(c.getString(2)),
+                        gamingBias = c.getFloat(3),
+                        computeBias = c.getFloat(4),
+                        acceptCount = c.getInt(5),
+                        dismissCount = c.getInt(6),
+                        lastSeenMs = c.getLong(7)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun deleteAiAppMemory(packageName: String) {
+        writableDatabase.delete("ai_app_memory", "package_name = ?", arrayOf(packageName))
+    }
+
+    fun clearAllAiAppMemories() {
+        writableDatabase.delete("ai_app_memory", null, null)
+    }
+
     companion object {
         private const val DB_NAME = "obsidian_studio.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

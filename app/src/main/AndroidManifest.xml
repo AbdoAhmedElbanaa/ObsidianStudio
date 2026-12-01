@@ -54,6 +54,17 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".service.AiNotificationActionReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.abdoelbanaa.obsidianstudio.ACTION_AI_ACTIVATE" />
+                <action android:name="com.abdoelbanaa.obsidianstudio.ACTION_AI_ALWAYS_AUTO" />
+                <action android:name="com.abdoelbanaa.obsidianstudio.ACTION_AI_DISMISS" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".service.ObsidianProfileTileService"
             android:exported="true"

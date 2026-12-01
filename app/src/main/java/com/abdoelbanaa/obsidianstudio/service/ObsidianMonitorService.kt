@@ -39,7 +39,8 @@ class ObsidianMonitorService : Service() {
         while (currentCoroutineContext().isActive) {
             try {
                 val cfg = app.preferences.settings.value
-                if (!cfg.monitorServiceEnabled && !cfg.chargeGuardEnabled && !cfg.perAppEnabled) {
+                val aiCfg = app.preferences.aiConfig.value
+                if (!cfg.monitorServiceEnabled && !cfg.chargeGuardEnabled && !cfg.perAppEnabled && !aiCfg.enabled) {
                     stopSelf()
                     return
                 }
@@ -47,6 +48,13 @@ class ObsidianMonitorService : Service() {
                 val screenOn = pm.isInteractive
                 val snap = reader.sample()
                 val now = System.currentTimeMillis()
+
+                // 0. Real-Time Obsidian AI Engine tick (pauses on Screen-Off for zero drain!)
+                var aiBanner = ""
+                if (aiCfg.enabled && screenOn) {
+                    val aiRes = app.aiRuntime.evaluateRealtime(snap, executeDirectives = true)
+                    aiBanner = "AI: ${aiRes.winner.titleEn} (${aiRes.confidencePct}%) · "
+                }
 
                 // 1. Telemetry logging every 60s when screen on, or 5 min when screen off
                 val sampleGap = if (screenOn) 60_000L else 300_000L
@@ -94,12 +102,17 @@ class ObsidianMonitorService : Service() {
                     }
                 }
 
-                val statusText = "${snap.littleGov}/${snap.bigGov} · ${snap.batteryPct}% · ${"%.1f".format(snap.batteryTempC)}°C" +
+                val statusText = "${aiBanner}${snap.littleGov}/${snap.bigGov} · ${snap.batteryPct}% · ${"%.1f".format(snap.batteryTempC)}°C" +
                     if (snap.chargingSuspended) " · Bypass ON" else ""
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(NOTIF_ID, buildNotification(statusText))
 
-                delay(if (screenOn) 4000L else 20_000L)
+                val loopDelay = if (screenOn) {
+                    if (aiCfg.enabled) 2000L else 4000L
+                } else {
+                    25_000L
+                }
+                delay(loopDelay)
             } catch (_: CancellationException) {
                 break
             } catch (_: Throwable) {

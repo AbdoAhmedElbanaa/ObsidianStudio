@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.abdoelbanaa.obsidianstudio.ObsidianApplication
+import com.abdoelbanaa.obsidianstudio.core.ai.*
 import com.abdoelbanaa.obsidianstudio.core.analytics.BatteryAnalyticsEngine
 import com.abdoelbanaa.obsidianstudio.core.data.UserSettings
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelPaths
@@ -33,12 +34,17 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     private val app = application as ObsidianApplication
     val prefs = app.preferences
     val settings: StateFlow<UserSettings> = prefs.settings
+    val aiConfig: StateFlow<AiConfig> = prefs.aiConfig
+    val aiLiveState: StateFlow<AiInferenceResult> = app.aiRuntime.liveState
+    val aiDecisions: StateFlow<List<AiDecisionEvent>> = app.aiRuntime.decisions
+    val aiAppMemories: StateFlow<List<AiAppMemoryEntry>> = app.aiRuntime.appMemories
     val auditLog: StateFlow<List<ChangeAuditEntry>> = RootShell.auditLog
 
     private val telemetryReader = BatchTelemetryReader()
     private val repo = app.kernelRepository
     private val profileEngine = app.profileEngine
     private val reportGenerator = app.reportGenerator
+    private val aiRuntime = app.aiRuntime
     private val db = app.database
 
     private val _snapshot = MutableStateFlow(HardwareSnapshot())
@@ -122,6 +128,8 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                             netTotalKbps = (h.netTotalKbps + (snap.netRxKbps + snap.netTxKbps)).takeLast(60)
                         )
                     }
+                    // Keep UI live AI brain fresh even when background service is paused
+                    aiRuntime.evaluateRealtime(snap, executeDirectives = false)
                 } catch (_: Throwable) {
                 }
                 delay(settings.value.pollIntervalMs.coerceIn(500L, 5000L))
@@ -339,9 +347,68 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
 
     fun updateSettings(transform: (UserSettings) -> UserSettings) {
         prefs.update(transform)
+        syncMonitorService()
+    }
+
+    fun updateAiConfig(transform: (AiConfig) -> AiConfig) {
+        prefs.updateAiConfig(transform)
+        syncMonitorService()
+        viewModelScope.launch {
+            KernelAiBridge.syncConfig(prefs.aiConfig.value)
+        }
+    }
+
+    private fun syncMonitorService() {
         val s = prefs.settings.value
-        val needService = s.monitorServiceEnabled || s.chargeGuardEnabled || s.perAppEnabled
+        val ai = prefs.aiConfig.value
+        val needService = s.monitorServiceEnabled || s.chargeGuardEnabled || s.perAppEnabled || ai.enabled
         ObsidianMonitorService.syncState(app, needService)
+    }
+
+    fun syncAiToKernelNow() = viewModelScope.launch {
+        val okCfg = KernelAiBridge.syncConfig(prefs.aiConfig.value)
+        val okW = aiRuntime.syncAggregatedWeightsToKernel()
+        notify(if (okCfg || okW) "Synced AI config & weights to /sys/kernel/obsidian_ai/" else "Kernel AI module not detected (userspace MLP active)")
+    }
+
+    fun setKernelAiOverride(classId: Int) = viewModelScope.launch {
+        val ok = KernelAiBridge.setOverrideClass(classId)
+        notify(if (ok) "Kernel AI override = $classId" else "Kernel AI node unavailable")
+    }
+
+    fun triggerAiTestPrompt(workload: AiWorkloadClass) {
+        aiRuntime.triggerSimulationPrompt(workload)
+        notify("Sent interactive AI prompt notification (${workload.titleEn})")
+    }
+
+    fun applyAiWorkloadManually(workload: AiWorkloadClass) = viewModelScope.launch {
+        val summary = aiRuntime.applyWorkloadPack(workload)
+        refreshCpu()
+        refreshGpu()
+        notify("Obsidian AI applied: $summary")
+    }
+
+    fun setAiAppPolicy(pkg: String, label: String, policy: AiAppPolicy) = viewModelScope.launch(Dispatchers.IO) {
+        val existing = db.getAiAppMemory(pkg) ?: AiAppMemoryEntry(pkg, label)
+        db.saveAiAppMemory(existing.copy(appLabel = label, policy = policy, lastSeenMs = System.currentTimeMillis()))
+        aiRuntime.reloadLogs()
+        notify("$label → ${policy.titleEn}")
+    }
+
+    fun deleteAiAppMemory(pkg: String) = viewModelScope.launch(Dispatchers.IO) {
+        db.deleteAiAppMemory(pkg)
+        aiRuntime.reloadLogs()
+    }
+
+    fun resetAiLearning() = viewModelScope.launch {
+        aiRuntime.resetLearning()
+        KernelAiBridge.syncCalibratedWeights(listOf(0, 0, 0, 0, 0, 0))
+        notify("AI learned app memory & kernel biases reset")
+    }
+
+    fun clearAiHistory() {
+        aiRuntime.clearHistory()
+        notify("AI discovery history cleared")
     }
 
     // --- Reports, Raw Sysfs, Rollback ---
@@ -364,7 +431,9 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                 batterySummary = batSum,
                 cpuClusters = cpu.clusters,
                 dmesgIssues = dmesg,
-                auditEntries = RootShell.auditLog.value
+                auditEntries = RootShell.auditLog.value,
+                aiLiveState = aiLiveState.value,
+                aiDecisions = aiDecisions.value
             )
             refreshReports()
             notify("Report generated: ${saved.title}")

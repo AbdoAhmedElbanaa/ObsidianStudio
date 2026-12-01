@@ -26,9 +26,9 @@ private enum class MainTab(
     val icon: ImageVector
 ) {
     DASHBOARD("القيادة", "Dashboard", ObsidianIcons.Dashboard),
+    OBSIDIAN_AI("الذكاء AI", "Obsidian AI", ObsidianIcons.AiBrain),
     TUNING("التحكم", "Tuning", ObsidianIcons.Tune),
     BATTERY("البطارية", "Battery", ObsidianIcons.Battery),
-    PROFILES("البروفايلات", "Profiles", ObsidianIcons.Profiles),
     REPORTS("التقارير", "Reports", ObsidianIcons.Report)
 }
 
@@ -54,6 +54,8 @@ class MainActivity : ComponentActivity() {
 private fun ObsidianStudioApp(vm: ObsidianViewModel) {
     var activeTab by remember { mutableStateOf(MainTab.DASHBOARD) }
     var tuningSection by remember { mutableStateOf(TuningSection.HUB) }
+    var aiSubTab by remember { mutableStateOf(AiTabMode.LIVE_AI) }
+    var aiSettingsOpen by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val isAr = LocalIsArabic.current
 
@@ -63,8 +65,12 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
         }
     }
 
-    BackHandler(enabled = activeTab == MainTab.TUNING && tuningSection != TuningSection.HUB) {
-        tuningSection = TuningSection.HUB
+    BackHandler(enabled = (activeTab == MainTab.TUNING && tuningSection != TuningSection.HUB) || (activeTab == MainTab.OBSIDIAN_AI && aiSettingsOpen)) {
+        if (activeTab == MainTab.OBSIDIAN_AI && aiSettingsOpen) {
+            aiSettingsOpen = false
+        } else if (activeTab == MainTab.TUNING && tuningSection != TuningSection.HUB) {
+            tuningSection = TuningSection.HUB
+        }
     }
 
     Scaffold(
@@ -79,6 +85,9 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
                         onClick = {
                             if (tab == MainTab.TUNING && activeTab == MainTab.TUNING) {
                                 tuningSection = TuningSection.HUB
+                            }
+                            if (tab == MainTab.OBSIDIAN_AI && activeTab == MainTab.OBSIDIAN_AI) {
+                                aiSettingsOpen = false
                             }
                             activeTab = tab
                         },
@@ -109,7 +118,15 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
                     onOpenMemory = { tuningSection = TuningSection.MEMORY_ZRAM; activeTab = MainTab.TUNING },
                     onOpenBattery = { activeTab = MainTab.BATTERY },
                     onOpenThermal = { tuningSection = TuningSection.THERMAL; activeTab = MainTab.TUNING },
-                    onOpenProfiles = { activeTab = MainTab.PROFILES }
+                    onOpenProfiles = { aiSubTab = AiTabMode.PROFILES; aiSettingsOpen = false; activeTab = MainTab.OBSIDIAN_AI },
+                    onOpenAi = { aiSubTab = AiTabMode.LIVE_AI; aiSettingsOpen = false; activeTab = MainTab.OBSIDIAN_AI },
+                    onOpenAiSettings = { aiSubTab = AiTabMode.LIVE_AI; aiSettingsOpen = true; activeTab = MainTab.OBSIDIAN_AI }
+                )
+                MainTab.OBSIDIAN_AI -> ObsidianAiScreen(
+                    vm = vm,
+                    initialSubTab = aiSubTab,
+                    openSettings = aiSettingsOpen,
+                    onOpenSettingsChange = { aiSettingsOpen = it }
                 )
                 MainTab.TUNING -> TuningHubScreen(
                     vm = vm,
@@ -117,7 +134,6 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
                     onSelectSection = { tuningSection = it }
                 )
                 MainTab.BATTERY -> BatteryLabScreen(vm = vm)
-                MainTab.PROFILES -> ProfilesScreen(vm = vm)
                 MainTab.REPORTS -> ReportsToolsScreen(vm = vm)
             }
         }

@@ -5,4 +5,5 @@
     <string name="tile_charge_label">Charge Bypass</string>
     <string name="notif_channel_monitor">Hardware &amp; Charge Guard</string>
     <string name="notif_channel_boot">Apply on Boot Guard</string>
+    <string name="notif_channel_ai">Obsidian AI Real-Time Prompts</string>
 </resources>

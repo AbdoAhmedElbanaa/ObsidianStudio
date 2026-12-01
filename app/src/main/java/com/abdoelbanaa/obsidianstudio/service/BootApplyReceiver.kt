@@ -27,7 +27,8 @@ class BootApplyReceiver : BroadcastReceiver() {
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_LOCKED_BOOT_COMPLETED) return
 
         val cfg = app.preferences.settings.value
-        if (cfg.monitorServiceEnabled || cfg.chargeGuardEnabled || cfg.perAppEnabled) {
+        val aiCfg = app.preferences.aiConfig.value
+        if (cfg.monitorServiceEnabled || cfg.chargeGuardEnabled || cfg.perAppEnabled || aiCfg.enabled) {
             ObsidianMonitorService.syncState(context, true)
         }
 

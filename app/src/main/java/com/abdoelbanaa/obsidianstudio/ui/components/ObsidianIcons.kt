@@ -154,4 +154,8 @@ object ObsidianIcons {
     val Leaf: ImageVector by lazy {
         icon("Leaf", "M17 8 C8 10 5.9 16.2 3.8 21.3 L5.7 22 C6.4 20.4 7.3 18.8 8.5 17.5 C10.4 18.5 12.8 18.6 15.2 17.5 C19.2 15.7 21 11 21 4 C16 4 12.3 5 9.8 7.2 C7.3 9.4 6.2 12.4 6 15.2 C8.4 12.4 11.8 10 17 8 Z")
     }
+
+    val AiBrain: ImageVector by lazy {
+        icon("AiBrain", "M12 2 L14.4 8.6 L21 11 L14.4 13.4 L12 20 L9.6 13.4 L3 11 L9.6 8.6 L12 2 Z M19 15 L20.1 17.9 L23 19 L20.1 20.1 L19 23 L17.9 20.1 L15 19 L17.9 17.9 L19 15 Z")
+    }
 }

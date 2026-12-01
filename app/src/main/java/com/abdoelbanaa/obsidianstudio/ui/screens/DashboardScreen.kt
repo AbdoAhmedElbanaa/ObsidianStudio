@@ -33,12 +33,16 @@ fun DashboardScreen(
     onOpenMemory: () -> Unit,
     onOpenBattery: () -> Unit,
     onOpenThermal: () -> Unit,
-    onOpenProfiles: () -> Unit
+    onOpenProfiles: () -> Unit,
+    onOpenAi: () -> Unit = {},
+    onOpenAiSettings: () -> Unit = {}
 ) {
     val snap by vm.snapshot.collectAsState()
     val history by vm.history.collectAsState()
     val settings by vm.settings.collectAsState()
     val profiles by vm.profiles.collectAsState()
+    val aiLive by vm.aiLiveState.collectAsState()
+    val aiCfg by vm.aiConfig.collectAsState()
     val isAr = LocalIsArabic.current
 
     val activeProfile = profiles.firstOrNull { it.id == settings.activeProfileId }
@@ -161,7 +165,49 @@ fun DashboardScreen(
             }
         }
 
-        // 2. QUICK ACTIONS CAROUSEL
+        // 2. LIVE OBSIDIAN AI STATUS STRIP
+        item {
+            val aiAccent = workloadColor(aiLive.winner)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable { onOpenAi() },
+                shape = RoundedCornerShape(22.dp),
+                color = aiAccent.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, aiAccent.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(ObsidianIcons.AiBrain, contentDescription = null, tint = aiAccent, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Obsidian AI · ${if (isAr) aiLive.winner.titleAr else aiLive.winner.titleEn} (${aiLive.confidencePct}%)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = aiAccent
+                        )
+                        Text(
+                            text = "${if (isAr) aiCfg.operatingMode.titleAr else aiCfg.operatingMode.titleEn} · " +
+                                if (aiLive.kernelLink.available) t("نواة AI متصلة", "Kernel AI Linked") else "MLP ${aiLive.inferenceMicros}µs",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenAiSettings,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(t("إعدادات AI", "AI Settings"), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
+        // 3. QUICK ACTIONS CAROUSEL
         item {
             Row(
                 modifier = Modifier

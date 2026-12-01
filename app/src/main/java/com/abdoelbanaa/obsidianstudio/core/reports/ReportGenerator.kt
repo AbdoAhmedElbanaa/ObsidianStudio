@@ -3,6 +3,8 @@ package com.abdoelbanaa.obsidianstudio.core.reports
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import com.abdoelbanaa.obsidianstudio.core.ai.AiDecisionEvent
+import com.abdoelbanaa.obsidianstudio.core.ai.AiInferenceResult
 import com.abdoelbanaa.obsidianstudio.core.data.ObsidianDatabase
 import com.abdoelbanaa.obsidianstudio.core.model.*
 import kotlinx.serialization.Serializable
@@ -22,7 +24,9 @@ data class FullDiagnosticBundle(
     val batterySummary: BatteryAnalyticsSummary,
     val cpuClusters: List<CpuClusterState>,
     val recentDmesgIssues: List<DmesgLine>,
-    val recentAuditEntries: List<ChangeAuditEntry>
+    val recentAuditEntries: List<ChangeAuditEntry>,
+    val aiLiveState: AiInferenceResult? = null,
+    val recentAiDecisions: List<AiDecisionEvent> = emptyList()
 )
 
 class ReportGenerator(
@@ -39,7 +43,9 @@ class ReportGenerator(
         batterySummary: BatteryAnalyticsSummary,
         cpuClusters: List<CpuClusterState>,
         dmesgIssues: List<DmesgLine>,
-        auditEntries: List<ChangeAuditEntry>
+        auditEntries: List<ChangeAuditEntry>,
+        aiLiveState: AiInferenceResult? = null,
+        aiDecisions: List<AiDecisionEvent> = emptyList()
     ): SavedReportMeta {
         val now = System.currentTimeMillis()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now))
@@ -56,7 +62,9 @@ class ReportGenerator(
             batterySummary = batterySummary,
             cpuClusters = cpuClusters,
             recentDmesgIssues = dmesgIssues.take(80),
-            recentAuditEntries = auditEntries.take(50)
+            recentAuditEntries = auditEntries.take(50),
+            aiLiveState = aiLiveState,
+            recentAiDecisions = aiDecisions.take(30)
         )
 
         val mdContent = buildMarkdown(title, bundle)
@@ -142,6 +150,18 @@ class ReportGenerator(
             appendLine("## 5. Recent Tuning Audit Trail")
             for (a in b.recentAuditEntries.take(20)) {
                 appendLine("- `${a.path}`: `${a.oldValue}` -> `${a.newValue}` (${if (a.success) "OK" else "FAIL"})")
+            }
+        }
+        b.aiLiveState?.let { ai ->
+            appendLine()
+            appendLine("## 6. Obsidian AI Engine Telemetry")
+            appendLine("- **Detected Workload:** `${ai.winner.titleEn}` (${ai.confidencePct}%, MLP `${ai.inferenceMicros}us`)")
+            appendLine("- **Kernel AI Module (`/sys/kernel/obsidian_ai`):** ${if (ai.kernelLink.available) "Linked (${ai.kernelLink.totalInferences} inf, ${ai.kernelLink.totalTransitions} transitions, avg ${ai.kernelLink.avgInferenceUs}us)" else "Userspace Fallback"}")
+            if (b.recentAiDecisions.isNotEmpty()) {
+                appendLine("### Recent AI Discoveries & Actions")
+                for (ev in b.recentAiDecisions.take(15)) {
+                    appendLine("- `${ev.detectedClass.titleEn}` (${ev.confidencePct}%) -> **${ev.actionTaken}** (${ev.appLabel.ifBlank { ev.packageName }}): ${ev.details}")
+                }
             }
         }
     }
