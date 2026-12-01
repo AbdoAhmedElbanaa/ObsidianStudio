@@ -25,9 +25,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 class ObsidianAiRuntime(
     private val context: Context,
@@ -37,6 +40,11 @@ class ObsidianAiRuntime(
     private val profileEngine: ProfileEngine
 ) {
     private val decisionEngine = AiDecisionEngine()
+    private val evalMutex = Mutex()
+    private val pkgMetaCache = ConcurrentHashMap<String, Pair<String, Boolean>>()
+
+    @Volatile
+    private var lastEvalElapsedMs: Long = 0L
 
     private val _liveState = MutableStateFlow(AiInferenceResult())
     val liveState: StateFlow<AiInferenceResult> = _liveState.asStateFlow()
@@ -60,11 +68,20 @@ class ObsidianAiRuntime(
         snap: HardwareSnapshot,
         executeDirectives: Boolean = true
     ): AiInferenceResult = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val cfg = prefs.aiConfig.value
-        val kTel = KernelAiBridge.readTelemetry()
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        if (!executeDirectives && lastEvalElapsedMs > 0L && nowElapsed - lastEvalElapsedMs < 750L) {
+            return@withContext _liveState.value
+        }
+        evalMutex.withLock {
+            val recheckElapsed = android.os.SystemClock.elapsedRealtime()
+            if (!executeDirectives && lastEvalElapsedMs > 0L && recheckElapsed - lastEvalElapsedMs < 750L) {
+                return@withLock _liveState.value
+            }
+            val now = System.currentTimeMillis()
+            val cfg = prefs.aiConfig.value
+            val kTel = KernelAiBridge.readTelemetry()
 
-        val (fgPkg, fgLabel, isGameCat) = detectForegroundAppContext(now)
+            val (fgPkg, fgLabel, isGameCat) = detectForegroundAppContext(now)
         val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
         // Use true chassis/skin thermal zone for AI thermal modeling.
@@ -133,11 +150,13 @@ class ObsidianAiRuntime(
             appMemory = appMem
         )
         _liveState.value = result
+        lastEvalElapsedMs = android.os.SystemClock.elapsedRealtime()
 
         if (executeDirectives) {
             handleDirective(directive, cfg, result)
         }
         result
+        }
     }
 
     private suspend fun handleDirective(
@@ -468,6 +487,8 @@ class ObsidianAiRuntime(
             val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 20_000L, now)
             val pkg = stats?.maxByOrNull { it.lastTimeUsed }?.packageName.orEmpty()
             if (pkg.isBlank() || pkg == context.packageName) return Triple(pkg, "", false)
+            val cached = pkgMetaCache[pkg]
+            if (cached != null) return Triple(pkg, cached.first, cached.second)
             val pm = context.packageManager
             val ai = pm.getApplicationInfo(pkg, 0)
             val label = pm.getApplicationLabel(ai).toString()
@@ -479,6 +500,7 @@ class ObsidianAiRuntime(
                 pkg.contains("codm", ignoreCase = true) ||
                 pkg.contains("freefire", ignoreCase = true) ||
                 pkg.contains("mobilelegends", ignoreCase = true)
+            pkgMetaCache[pkg] = label to isGame
             Triple(pkg, label, isGame)
         } catch (_: Throwable) {
             Triple("", "", false)

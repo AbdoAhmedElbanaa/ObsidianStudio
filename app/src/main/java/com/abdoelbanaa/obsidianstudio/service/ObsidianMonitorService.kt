@@ -13,16 +13,12 @@ import androidx.core.app.NotificationCompat
 import com.abdoelbanaa.obsidianstudio.MainActivity
 import com.abdoelbanaa.obsidianstudio.ObsidianApplication
 import com.abdoelbanaa.obsidianstudio.R
-import com.abdoelbanaa.obsidianstudio.core.model.TelemetrySample
-import com.abdoelbanaa.obsidianstudio.core.root.BatchTelemetryReader
 import kotlinx.coroutines.*
 
 class ObsidianMonitorService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val reader = BatchTelemetryReader()
     private var lastAppliedPerAppPkg: String? = null
-    private var lastSavedSampleMs: Long = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIF_ID, buildNotification("Obsidian Studio Guard Active"))
@@ -46,7 +42,7 @@ class ObsidianMonitorService : Service() {
                 }
 
                 val screenOn = pm.isInteractive
-                val snap = reader.sample()
+                val snap = app.sampleTelemetryShared(minAgeMs = if (screenOn) 1200L else 5000L)
                 val now = System.currentTimeMillis()
 
                 // 0. Real-Time Obsidian AI Engine tick (pauses on Screen-Off for zero drain!)
@@ -58,26 +54,7 @@ class ObsidianMonitorService : Service() {
 
                 // 1. Telemetry logging every 60s when screen on, or 5 min when screen off
                 val sampleGap = if (screenOn) 60_000L else 300_000L
-                val latestDbTs = maxOf(lastSavedSampleMs, app.database.getLatestTelemetryTimestampMs())
-                if ((latestDbTs == 0L || now - latestDbTs >= sampleGap) && (snap.batteryPct > 0 || snap.batteryVoltageMv > 0)) {
-                    app.database.insertTelemetrySample(
-                        TelemetrySample(
-                            timestampMs = now,
-                            batteryPct = snap.batteryPct,
-                            currentMa = snap.batteryCurrentMa,
-                            voltageMv = snap.batteryVoltageMv,
-                            tempC = snap.batteryTempC,
-                            cpuLoadPct = snap.cpuTotalLoadPct,
-                            gpuBusyPct = snap.gpuBusyPct,
-                            hottestTempC = snap.hottestTempC,
-                            screenOn = screenOn,
-                            charging = snap.batteryStatus.equals("Charging", ignoreCase = true)
-                        )
-                    )
-                    lastSavedSampleMs = now
-                } else if (latestDbTs > lastSavedSampleMs) {
-                    lastSavedSampleMs = latestDbTs
-                }
+                app.recordTelemetrySampleIfDue(snap, screenOn, sampleGap)
 
                 // 2. Smart Charge Guard (Stop at chargeStopPct or over-temp, resume below chargeResumePct)
                 if (cfg.chargeGuardEnabled && snap.rootGranted) {

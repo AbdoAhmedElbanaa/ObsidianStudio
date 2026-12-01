@@ -101,7 +101,7 @@ fun BatteryLabScreen(vm: ObsidianViewModel) {
                 Spacer(Modifier.height(8.dp))
                 ToggleSettingRow(
                     title = t("إيقاف/تجاوز الشحن الآن (Bypass Charging)", "Bypass / Pause Charging Now"),
-                    subtitle = "power_supply/battery/input_suspend",
+                    subtitle = "battery/battery_charging_enabled · BYPASS_VOTER",
                     checked = snap.chargingSuspended,
                     onCheckedChange = { vm.toggleChargeBypass(it) }
                 )
@@ -142,7 +142,7 @@ fun BatteryLabScreen(vm: ObsidianViewModel) {
                 )
                 ChipSelectorRow(
                     title = "${t("تحديد أقصى تيار شحن (mA)", "Max Charge Current Cap")}: ${if (snap.maxChargeCurrentMa > 0) "${snap.maxChargeCurrentMa} mA" else "Default"}",
-                    options = listOf("500", "1000", "1500", "2000", "3000", "4500"),
+                    options = listOf("500", "1000", "1500", "2000", "3000", "4500", "6000"),
                     selected = snap.maxChargeCurrentMa.toString(),
                     labelTransform = { "$it mA" },
                     onSelect = { ma -> ma.toIntOrNull()?.let { vm.setMaxChargeCurrent(it) } }

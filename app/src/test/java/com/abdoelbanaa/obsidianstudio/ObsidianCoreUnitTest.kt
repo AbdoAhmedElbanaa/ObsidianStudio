@@ -3,9 +3,11 @@ package com.abdoelbanaa.obsidianstudio
 import com.abdoelbanaa.obsidianstudio.core.analytics.BatteryAnalyticsEngine
 import com.abdoelbanaa.obsidianstudio.core.kernel.GovernorMetadata
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelParsers
+import com.abdoelbanaa.obsidianstudio.core.kernel.KernelPaths
 import com.abdoelbanaa.obsidianstudio.core.model.KernelProfile
 import com.abdoelbanaa.obsidianstudio.core.model.TelemetrySample
 import com.abdoelbanaa.obsidianstudio.core.model.ThermalZoneInfo
+import com.abdoelbanaa.obsidianstudio.core.root.RootShell
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
@@ -136,5 +138,13 @@ class ObsidianCoreUnitTest {
         assertEquals(44.1f, KernelParsers.extractGpuTempC(0f, zones), 0.01f)
         assertEquals(48.0f, KernelParsers.extractGpuTempC(48.0f, zones), 0.01f)
         assertEquals(36.2f, KernelParsers.extractSkinTempC(zones, 34.8f), 0.01f)
+
+        // Verify Charge Bypass prefers true hardware BYPASS_VOTER node before input_suspend
+        assertEquals(
+            "${KernelPaths.BATTERY_ROOT}/battery_charging_enabled",
+            KernelPaths.BYPASS_CHARGE_NODES.first()
+        )
+        assertEquals("input_suspend", KernelPaths.BYPASS_CHARGE_NODES.last().substringAfterLast('/'))
+        assertEquals("'hello'\\''world'", RootShell.shellQuote("hello'world"))
     }
 }

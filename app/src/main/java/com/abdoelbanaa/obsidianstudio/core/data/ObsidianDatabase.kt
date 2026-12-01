@@ -13,6 +13,9 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
+    @Volatile
+    private var cachedLatestSampleMs: Long = -1L
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -132,6 +135,7 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
             put("charging", if (sample.charging) 1 else 0)
         }
         writableDatabase.insert("telemetry_samples", null, cv)
+        cachedLatestSampleMs = sample.timestampMs
         // Retain last 7 days
         val cutoff = System.currentTimeMillis() - 7L * 24L * 3600L * 1000L
         writableDatabase.delete("telemetry_samples", "timestamp_ms < ?", arrayOf(cutoff.toString()))
@@ -165,13 +169,18 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
     }
 
     fun getLatestTelemetryTimestampMs(): Long {
+        val cached = cachedLatestSampleMs
+        if (cached >= 0L) return cached
         readableDatabase.rawQuery("SELECT MAX(timestamp_ms) FROM telemetry_samples", null).use { c ->
-            return if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+            val v = if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+            cachedLatestSampleMs = v
+            return v
         }
     }
 
     fun clearTelemetrySamples() {
         writableDatabase.delete("telemetry_samples", null, null)
+        cachedLatestSampleMs = 0L
     }
 
     // --- Custom Profiles ---

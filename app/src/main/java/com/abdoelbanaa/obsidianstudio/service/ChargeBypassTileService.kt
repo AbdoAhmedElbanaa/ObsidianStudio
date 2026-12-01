@@ -20,14 +20,21 @@ class ChargeBypassTileService : TileService() {
         super.onClick()
         val app = application as? ObsidianApplication ?: return
         scope.launch {
-            val cur = RootShell.readFile("${KernelPaths.BATTERY_ROOT}/input_suspend")?.trim() == "1"
+            val cur = isBypassActive()
             app.kernelRepository.setChargeBypass(!cur)
             refreshTile()
         }
     }
 
+    private suspend fun isBypassActive(): Boolean {
+        val vals = RootShell.readMultiple(KernelPaths.BYPASS_CHARGE_NODES)
+        return (vals["${KernelPaths.BATTERY_ROOT}/battery_charging_enabled"]?.trim() == "0") ||
+            (vals["${KernelPaths.BATTERY_ROOT}/charging_enabled"]?.trim() == "0") ||
+            (vals["${KernelPaths.BATTERY_ROOT}/input_suspend"]?.trim() == "1")
+    }
+
     private suspend fun refreshTile() {
-        val suspended = RootShell.readFile("${KernelPaths.BATTERY_ROOT}/input_suspend")?.trim() == "1"
+        val suspended = isBypassActive()
         withContext(Dispatchers.Main) {
             val tile = qsTile ?: return@withContext
             tile.state = if (suspended) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE

@@ -75,6 +75,7 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
 
     LaunchedEffect(Unit) {
         vm.toast.collect { msg ->
+            snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
         }
     }

@@ -32,7 +32,9 @@ import kotlin.math.roundToInt
 fun GpuDevfreqScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
     LaunchedEffect(Unit) { vm.refreshGpu() }
     val gpu by vm.gpuState.collectAsState()
+    val snap by vm.snapshot.collectAsState()
     val hist by vm.history.collectAsState()
+    val displayGpuTempC = if (gpu.tempC > 1f) gpu.tempC else snap.gpuTempC
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -50,7 +52,7 @@ fun GpuDevfreqScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                 ObsidianCard {
                     SectionHeader(
                         title = gpu.model.ifBlank { "Adreno 618 (KGSL)" },
-                        subtitle = "${gpu.curClockMhz} MHz · ${t("استهلاك", "Busy")} ${gpu.busyPct.toInt()}% · ${fmtTemp(gpu.tempC)} · ${t("إعادة تعيين", "Resets")}: ${gpu.resetCount}",
+                        subtitle = "${gpu.curClockMhz} MHz · ${t("استهلاك", "Busy")} ${gpu.busyPct.toInt()}% · ${fmtTemp(displayGpuTempC)} · ${t("إعادة تعيين", "Resets")}: ${gpu.resetCount}",
                         icon = ObsidianIcons.Gpu,
                         accent = ObsidianPalette.Coral
                     )

@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.abdoelbanaa.obsidianstudio.BuildConfig
 import com.abdoelbanaa.obsidianstudio.core.model.AppLanguage
 import com.abdoelbanaa.obsidianstudio.core.model.AppThemeMode
 import com.abdoelbanaa.obsidianstudio.core.model.SavedReportMeta
@@ -222,7 +223,7 @@ fun ReportsToolsScreen(vm: ObsidianViewModel) {
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Obsidian Studio v1.0.0 · Built for Obsidian Kernel (SM6250 / miatoll) by AbdoElbanaa",
+                    text = "Obsidian Studio v${BuildConfig.VERSION_NAME} · Built for Obsidian Kernel (SM6250 / miatoll) by AbdoElbanaa",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

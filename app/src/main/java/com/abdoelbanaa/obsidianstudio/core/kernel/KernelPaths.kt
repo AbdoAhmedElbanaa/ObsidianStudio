@@ -67,6 +67,11 @@ object KernelPaths {
     const val BATTERY_ROOT = "/sys/class/power_supply/battery"
     const val USB_ROOT = "/sys/class/power_supply/usb"
     const val BMS_ROOT = "/sys/class/power_supply/bms"
+    val BYPASS_CHARGE_NODES = listOf(
+        "$BATTERY_ROOT/battery_charging_enabled", // Obsidian BYPASS_VOTER (0=bypass, 1=charge)
+        "$BATTERY_ROOT/charging_enabled",
+        "$BATTERY_ROOT/input_suspend"             // Fallback (1=suspend, 0=resume)
+    )
 
     // Thermal
     const val THERMAL_ROOT = "/sys/class/thermal"

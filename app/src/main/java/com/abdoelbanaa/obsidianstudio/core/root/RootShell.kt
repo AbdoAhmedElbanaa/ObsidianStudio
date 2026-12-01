@@ -32,9 +32,10 @@ data class RootDiagnostics(
  * Hardened persistent uid=0 root shell engine tailored for KazeSU, KernelSU, APatch & Magisk.
  *
  * Guarantees:
+ * - Never executes bare `exit` inside libsu persistent shell jobs (which would terminate the
+ *   interactive su daemon and make writes return false).
+ * - Batches read+chmod+write+verify into a single shell roundtrip (~5-15ms).
  * - Never caches a non-root /system/bin/sh fallback as the active root shell.
- * - Tries multiple su escalation strategies (/system/bin/su --mount-master, /system/bin/su, su, etc.)
- *   and explicitly verifies `id -u` == 0 before marking root as granted.
  * - Routes ALL sysfs/procfs reads, directory listings, existence checks, and writes through the
  *   verified uid=0 root shell so Android 14–17 SELinux restrictions never return empty data.
  */
@@ -57,6 +58,9 @@ object RootShell {
 
     @Volatile
     private var fallbackNonRootShell: Shell? = null
+
+    @Volatile
+    private var cachedKernelConfig: String? = null
 
     fun configure() {
         Shell.enableVerboseLogging = false
@@ -87,6 +91,7 @@ object RootShell {
 
             closeQuietly(rootShell)
             rootShell = null
+            cachedKernelConfig = null
             try {
                 Shell.getCachedShell()?.let { cached ->
                     if (!cached.isRoot || forceReconnect) closeQuietly(cached)
@@ -184,7 +189,6 @@ object RootShell {
             val again = rootShell
             if (again != null && again.isAlive) return again
 
-            // Attempt synchronous quick reconnect to /system/bin/su
             val quickCandidates = listOf(
                 arrayOf("/system/bin/su", "--mount-master"),
                 arrayOf("/system/bin/su"),
@@ -197,6 +201,14 @@ object RootShell {
                     if (s.isAlive && verifyUidZero(s)) {
                         rootShell = s
                         _rootGranted.value = true
+                        if (!_diagnostics.value.granted) {
+                            _diagnostics.value = _diagnostics.value.copy(
+                                granted = true,
+                                uid = 0,
+                                strategy = cmd.joinToString(" "),
+                                lastError = ""
+                            )
+                        }
                         return s
                     } else {
                         closeQuietly(s)
@@ -229,6 +241,17 @@ object RootShell {
         execInternal(requireRoot = true, commands = commands)
     }
 
+    /**
+     * Executes using uid=0 root whenever available, falling back to non-root shell otherwise.
+     */
+    suspend fun execBest(vararg commands: String): ShellResult = withContext(Dispatchers.IO) {
+        if (_rootGranted.value || rootShell?.isAlive == true) {
+            execInternal(requireRoot = true, commands = commands)
+        } else {
+            execInternal(requireRoot = false, commands = commands)
+        }
+    }
+
     fun execBlocking(vararg commands: String): ShellResult =
         execInternal(requireRoot = false, commands = commands)
 
@@ -246,7 +269,6 @@ object RootShell {
             val res = shell.newJob().add(*commands).to(out, err).exec()
             ShellResult(res.isSuccess, out, err, res.code)
         } catch (t: Throwable) {
-            // Reset broken shell so next call reconnects cleanly
             synchronized(shellLock) {
                 if (shell === rootShell) {
                     closeQuietly(rootShell)
@@ -258,25 +280,22 @@ object RootShell {
     }
 
     /**
-     * Always reads via verified uid=0 root shell when root is active so SELinux never blocks
-     * or truncates virtual /sys or /proc reads.
+     * Reads a file via verified uid=0 root shell in a single roundtrip (handles empty files cleanly).
      */
     suspend fun readFile(path: String): String? = withContext(Dispatchers.IO) {
         val qPath = shellQuote(path)
         if (_rootGranted.value || rootShell?.isAlive == true) {
-            val res = execRoot("cat $qPath 2>/dev/null")
-            if (res.success) {
-                val txt = res.stdout.trim()
-                if (txt.isNotEmpty()) return@withContext txt
-                // Check if file exists and is genuinely empty vs missing
-                if (execRoot("[ -e $qPath ]").success) return@withContext ""
+            val res = execRoot("if [ -e $qPath ]; then echo __OBS_E__; cat $qPath 2>/dev/null; fi")
+            if (res.out.firstOrNull() == "__OBS_E__") {
+                return@withContext res.out.drop(1).joinToString("\n").trim()
             }
             return@withContext null
         }
 
-        // Non-root best-effort fallback
-        val res = exec("cat $qPath 2>/dev/null")
-        if (res.success && res.out.isNotEmpty()) return@withContext res.stdout.trim()
+        val res = exec("if [ -e $qPath ]; then echo __OBS_E__; cat $qPath 2>/dev/null; fi")
+        if (res.out.firstOrNull() == "__OBS_E__") {
+            return@withContext res.out.drop(1).joinToString("\n").trim()
+        }
         try {
             val f = File(path)
             if (f.canRead()) return@withContext f.readText().trim()
@@ -298,7 +317,7 @@ object RootShell {
             }
             appendLine("echo \"@@END@@\"")
         }
-        val res = exec(script)
+        val res = execBest(script)
         val result = LinkedHashMap<String, String>()
         var currentIdx = -1
         val buf = StringBuilder()
@@ -362,6 +381,10 @@ object RootShell {
         emptyList()
     }
 
+    /**
+     * Single-roundtrip read-old + chmod + write + verify-new without ever calling `exit`
+     * (so libsu's persistent su daemon remains alive and subsequent writes take ~5ms).
+     */
     suspend fun writeNode(
         path: String,
         value: String,
@@ -375,39 +398,187 @@ object RootShell {
             return@withContext false
         }
 
-        val oldVal = readFile(path) ?: ""
-        if (recordAudit && !originalValues.containsKey(path) && oldVal.isNotEmpty()) {
+        val qPath = shellQuote(path)
+        val qVal = shellQuote(value)
+        val cmd = """
+            if [ -e $qPath ]; then
+                echo "__OBS_OLD__"
+                cat $qPath 2>/dev/null
+                echo ""
+                echo "__OBS_END_OLD__"
+                chmod 0644 $qPath 2>/dev/null || chmod 0666 $qPath 2>/dev/null || true
+                if echo $qVal > $qPath 2>/dev/null || printf '%s' $qVal > $qPath 2>/dev/null; then
+                    echo "__OBS_OK__"
+                    cat $qPath 2>/dev/null
+                    echo ""
+                    echo "__OBS_END_NEW__"
+                else
+                    echo "__OBS_WRITE_FAIL__"
+                fi
+            else
+                echo "__OBS_MISSING__"
+            fi
+        """.trimIndent()
+
+        val res = execRoot(cmd)
+        val oldLines = mutableListOf<String>()
+        val newLines = mutableListOf<String>()
+        var state = 0 // 1=old, 2=new
+        var missing = false
+        var writeOk = false
+        var writeFail = false
+
+        for (line in res.out) {
+            when (line) {
+                "__OBS_OLD__" -> state = 1
+                "__OBS_END_OLD__" -> state = 0
+                "__OBS_OK__" -> {
+                    writeOk = true
+                    state = 2
+                }
+                "__OBS_END_NEW__" -> state = 0
+                "__OBS_WRITE_FAIL__" -> writeFail = true
+                "__OBS_MISSING__" -> missing = true
+                else -> when (state) {
+                    1 -> oldLines.add(line)
+                    2 -> newLines.add(line)
+                }
+            }
+        }
+
+        val oldVal = oldLines.joinToString("\n").trim()
+        val verified = newLines.joinToString("\n").trim()
+        val ok = writeOk && !missing && !writeFail
+
+        if (recordAudit && !missing && !originalValues.containsKey(path) && oldVal.isNotEmpty()) {
             synchronized(originalValues) {
                 originalValues.putIfAbsent(path, oldVal)
             }
         }
 
-        val qPath = shellQuote(path)
-        val qVal = shellQuote(value)
-        val cmd = """
-            if [ ! -e $qPath ]; then
-                echo "MISSING:$path" >&2
-                exit 2
-            fi
-            chmod 0644 $qPath 2>/dev/null || chmod 0666 $qPath 2>/dev/null || true
-            if echo $qVal > $qPath 2>/dev/null; then
-                exit 0
-            fi
-            if printf '%s' $qVal > $qPath 2>/dev/null; then
-                exit 0
-            fi
-            echo "WRITE_FAILED:$path" >&2
-            exit 1
-        """.trimIndent()
-
-        val res = execRoot(cmd)
-        val verified = if (res.success) (readFile(path) ?: value) else ""
         if (recordAudit) {
             val detailLabel = label.ifBlank { path.substringAfterLast('/') }
-            val shownNew = if (res.success) verified.ifBlank { value } else "$value (${res.stderr.ifBlank { "err=${res.code}" }})"
-            recordAuditEntry(path, oldVal, shownNew, res.success, detailLabel)
+            val shownNew = when {
+                ok -> verified.ifBlank { value }
+                missing -> "$value (missing node)"
+                else -> "$value (${res.stderr.ifBlank { "permission/write err" }})"
+            }
+            recordAuditEntry(path, oldVal, shownNew, ok, detailLabel)
         }
-        res.success
+        ok
+    }
+
+    /**
+     * Single-roundtrip batch writer for profiles and multi-knob updates (~10-15ms for 20 knobs).
+     */
+    suspend fun writeBatch(
+        knobs: Map<String, String>,
+        recordAudit: Boolean = true
+    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        if (knobs.isEmpty()) return@withContext 0 to 0
+        if (!_rootGranted.value && !probeRoot(forceReconnect = false)) {
+            return@withContext 0 to knobs.size
+        }
+
+        val entries = knobs.entries.toList()
+        val script = buildString {
+            for ((idx, entry) in entries.withIndex()) {
+                val qp = shellQuote(entry.key)
+                val qv = shellQuote(entry.value)
+                appendLine("if [ -e $qp ]; then")
+                appendLine("    echo \"@@BO$idx@@\"; cat $qp 2>/dev/null; echo \"\"; echo \"@@BEO$idx@@\"")
+                appendLine("    chmod 0644 $qp 2>/dev/null || chmod 0666 $qp 2>/dev/null || true")
+                appendLine("    if echo $qv > $qp 2>/dev/null || printf '%s' $qv > $qp 2>/dev/null; then")
+                appendLine("        echo \"@@BN$idx@@\"; cat $qp 2>/dev/null; echo \"\"; echo \"@@BEN$idx@@\"")
+                appendLine("        echo \"@@BR$idx|OK@@\"")
+                appendLine("    else")
+                appendLine("        echo \"@@BR$idx|FAIL@@\"")
+                appendLine("    fi")
+                appendLine("else")
+                appendLine("    echo \"@@BR$idx|MISS@@\"")
+                appendLine("fi")
+            }
+        }
+
+        val res = execRoot(script)
+        val oldMap = HashMap<Int, StringBuilder>()
+        val newMap = HashMap<Int, StringBuilder>()
+        val statusMap = HashMap<Int, String>()
+        var capMode = 0 // 1=old, 2=new
+        var capIdx = -1
+
+        for (line in res.out) {
+            when {
+                line.startsWith("@@BO") && line.endsWith("@@") -> {
+                    capIdx = line.substring(4, line.length - 2).toIntOrNull() ?: -1
+                    capMode = 1
+                }
+                line.startsWith("@@BEO") && line.endsWith("@@") -> capMode = 0
+                line.startsWith("@@BN") && line.endsWith("@@") -> {
+                    capIdx = line.substring(4, line.length - 2).toIntOrNull() ?: -1
+                    capMode = 2
+                }
+                line.startsWith("@@BEN") && line.endsWith("@@") -> capMode = 0
+                line.startsWith("@@BR") && line.endsWith("@@") -> {
+                    val inner = line.substring(4, line.length - 2)
+                    val pipe = inner.indexOf('|')
+                    if (pipe > 0) {
+                        val idx = inner.substring(0, pipe).toIntOrNull()
+                        val st = inner.substring(pipe + 1)
+                        if (idx != null) statusMap[idx] = st
+                    }
+                }
+                capMode == 1 && capIdx >= 0 -> {
+                    val sb = oldMap.getOrPut(capIdx) { StringBuilder() }
+                    if (sb.isNotEmpty()) sb.append('\n')
+                    sb.append(line)
+                }
+                capMode == 2 && capIdx >= 0 -> {
+                    val sb = newMap.getOrPut(capIdx) { StringBuilder() }
+                    if (sb.isNotEmpty()) sb.append('\n')
+                    sb.append(line)
+                }
+            }
+        }
+
+        var applied = 0
+        var failed = 0
+        val newAuditEntries = mutableListOf<ChangeAuditEntry>()
+        val now = System.currentTimeMillis()
+
+        for ((idx, entry) in entries.withIndex()) {
+            val st = statusMap[idx] ?: "FAIL"
+            val oldVal = oldMap[idx]?.toString()?.trim().orEmpty()
+            val newVal = newMap[idx]?.toString()?.trim().orEmpty()
+            val ok = st == "OK"
+            if (ok) {
+                applied++
+                if (recordAudit && !originalValues.containsKey(entry.key) && oldVal.isNotEmpty()) {
+                    synchronized(originalValues) {
+                        originalValues.putIfAbsent(entry.key, oldVal)
+                    }
+                }
+            } else {
+                failed++
+            }
+            if (recordAudit) {
+                newAuditEntries.add(
+                    ChangeAuditEntry(
+                        timestampMs = now,
+                        path = entry.key,
+                        oldValue = oldVal,
+                        newValue = if (ok) newVal.ifBlank { entry.value } else "${entry.value} ($st)",
+                        success = ok,
+                        label = entry.key.substringAfterLast('/')
+                    )
+                )
+            }
+        }
+
+        if (recordAudit && newAuditEntries.isNotEmpty()) {
+            _auditLog.value = (newAuditEntries.reversed() + _auditLog.value).take(200)
+        }
+        applied to failed
     }
 
     private fun recordAuditEntry(path: String, oldVal: String, newVal: String, success: Boolean, label: String) {
@@ -422,37 +593,9 @@ object RootShell {
         _auditLog.value = (listOf(entry) + _auditLog.value).take(200)
     }
 
-    suspend fun writeBatch(
-        knobs: Map<String, String>,
-        recordAudit: Boolean = true
-    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
-        if (!_rootGranted.value && !probeRoot(forceReconnect = false)) {
-            return@withContext 0 to knobs.size
-        }
-        var applied = 0
-        var failed = 0
-        for ((path, value) in knobs) {
-            if (writeNode(path, value, recordAudit = recordAudit)) {
-                applied++
-            } else {
-                failed++
-            }
-        }
-        applied to failed
-    }
-
     suspend fun rollbackAllChanges(): Pair<Int, Int> = withContext(Dispatchers.IO) {
         val snapshot = synchronized(originalValues) { LinkedHashMap(originalValues) }
-        var restored = 0
-        var failed = 0
-        for ((path, orig) in snapshot) {
-            if (writeNode(path, orig, label = "Rollback", recordAudit = true)) {
-                restored++
-            } else {
-                failed++
-            }
-        }
-        restored to failed
+        writeBatch(snapshot, recordAudit = true)
     }
 
     fun clearAuditLog() {
@@ -460,9 +603,11 @@ object RootShell {
     }
 
     /**
-     * Reads decompressed /proc/config.gz reliably even on Android builds where `zcat` is missing.
+     * Reads & caches decompressed /proc/config.gz reliably even when `zcat` is missing in toybox.
      */
     suspend fun readKernelConfigText(): String = withContext(Dispatchers.IO) {
+        cachedKernelConfig?.let { if (it.length > 100) return@withContext it }
+
         val cmd = """
             if [ -r /proc/config.gz ]; then
                 gzip -dc /proc/config.gz 2>/dev/null \
@@ -471,21 +616,22 @@ object RootShell {
                     || gunzip -c /proc/config.gz 2>/dev/null
             fi
         """.trimIndent()
-        val res = if (_rootGranted.value) execRoot(cmd) else exec(cmd)
-        if (res.out.size > 20) return@withContext res.stdout
-
-        // Pure JVM GZIP fallback via base64 /proc/config.gz
-        val b64Res = if (_rootGranted.value) {
-            execRoot("base64 /proc/config.gz 2>/dev/null | tr -d '\\n'")
-        } else {
-            exec("base64 /proc/config.gz 2>/dev/null | tr -d '\\n'")
+        val res = execBest(cmd)
+        if (res.out.size > 20) {
+            val txt = res.stdout
+            cachedKernelConfig = txt
+            return@withContext txt
         }
+
+        val b64Res = execBest("base64 /proc/config.gz 2>/dev/null | tr -d '\\n'")
         val b64 = b64Res.stdout.trim()
         if (b64.isNotEmpty()) {
             try {
                 val rawBytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
                 java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(rawBytes)).bufferedReader().use {
-                    return@withContext it.readText()
+                    val txt = it.readText()
+                    if (txt.length > 100) cachedKernelConfig = txt
+                    return@withContext txt
                 }
             } catch (_: Throwable) {
             }

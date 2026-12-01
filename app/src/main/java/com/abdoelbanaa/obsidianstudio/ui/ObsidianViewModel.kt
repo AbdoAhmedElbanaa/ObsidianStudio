@@ -12,7 +12,6 @@ import com.abdoelbanaa.obsidianstudio.core.analytics.BatteryAnalyticsEngine
 import com.abdoelbanaa.obsidianstudio.core.data.UserSettings
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelPaths
 import com.abdoelbanaa.obsidianstudio.core.model.*
-import com.abdoelbanaa.obsidianstudio.core.root.BatchTelemetryReader
 import com.abdoelbanaa.obsidianstudio.core.root.RootDiagnostics
 import com.abdoelbanaa.obsidianstudio.core.root.RootShell
 import com.abdoelbanaa.obsidianstudio.service.ObsidianMonitorService
@@ -44,15 +43,13 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     val rootDiagnostics: StateFlow<RootDiagnostics> = RootShell.diagnostics
     val auditLog: StateFlow<List<ChangeAuditEntry>> = RootShell.auditLog
 
-    private val telemetryReader = BatchTelemetryReader()
     private val repo = app.kernelRepository
     private val profileEngine = app.profileEngine
     private val reportGenerator = app.reportGenerator
     private val aiRuntime = app.aiRuntime
     private val db = app.database
 
-    private val _snapshot = MutableStateFlow(HardwareSnapshot())
-    val snapshot: StateFlow<HardwareSnapshot> = _snapshot.asStateFlow()
+    val snapshot: StateFlow<HardwareSnapshot> = app.liveSnapshot
 
     private val _history = MutableStateFlow(TelemetryHistory())
     val history: StateFlow<TelemetryHistory> = _history.asStateFlow()
@@ -102,14 +99,14 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
-    private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
     private var pollingJob: Job? = null
 
     init {
         viewModelScope.launch {
-            val ok = RootShell.probeRoot(forceReconnect = true)
+            val ok = RootShell.probeRoot(forceReconnect = false)
             if (ok) {
                 KernelAiBridge.syncConfig(prefs.aiConfig.value)
             }
@@ -126,8 +123,8 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             val pm = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
             while (isActive) {
                 try {
-                    val snap = telemetryReader.sample()
-                    _snapshot.value = snap
+                    val interval = settings.value.pollIntervalMs.coerceIn(500L, 5000L)
+                    val snap = app.sampleTelemetryShared(minAgeMs = (interval - 250L).coerceAtLeast(350L))
                     _history.update { h ->
                         h.copy(
                             cpuLoads = (h.cpuLoads + snap.cpuTotalLoadPct).takeLast(60),
@@ -137,28 +134,8 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                             netTotalKbps = (h.netTotalKbps + (snap.netRxKbps + snap.netTxKbps)).takeLast(60)
                         )
                     }
-                    // Persist immediate & periodic session analytics samples (deduplicated with ObsidianMonitorService)
-                    val now = System.currentTimeMillis()
-                    if (snap.batteryPct > 0 || snap.batteryVoltageMv > 0) {
-                        val latestTs = db.getLatestTelemetryTimestampMs()
-                        if (latestTs == 0L || now - latestTs >= 60_000L) {
-                            db.insertTelemetrySample(
-                                TelemetrySample(
-                                    timestampMs = now,
-                                    batteryPct = snap.batteryPct,
-                                    currentMa = snap.batteryCurrentMa,
-                                    voltageMv = snap.batteryVoltageMv,
-                                    tempC = snap.batteryTempC,
-                                    cpuLoadPct = snap.cpuTotalLoadPct,
-                                    gpuBusyPct = snap.gpuBusyPct,
-                                    hottestTempC = snap.hottestTempC,
-                                    screenOn = pm?.isInteractive ?: true,
-                                    charging = snap.batteryStatus.equals("Charging", ignoreCase = true)
-                                )
-                            )
-                        }
-                    }
-                    // Keep UI live AI brain fresh even when background service is paused
+                    app.recordTelemetrySampleIfDue(snap, pm?.isInteractive ?: true, 60_000L)
+                    // Keep UI live AI brain fresh without hammering obsidian_ai if service just ticked
                     aiRuntime.evaluateRealtime(snap, executeDirectives = false)
                 } catch (_: Throwable) {
                 }
@@ -171,8 +148,9 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         if (!RootShell.rootGranted.value) {
             val ok = RootShell.probeRoot(forceReconnect = true)
             if (ok) {
-                telemetryReader.invalidateStaticCache()
+                app.telemetryReader.invalidateStaticCache()
                 KernelAiBridge.syncConfig(prefs.aiConfig.value)
+                app.sampleTelemetryShared(minAgeMs = 0L)
                 refreshAllSubsystems()
                 notify("Root connected (UID=0 · ${RootShell.diagnostics.value.strategy})")
             }
@@ -182,8 +160,9 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     fun requestRootAgain() = viewModelScope.launch {
         val ok = RootShell.probeRoot(forceReconnect = true)
         if (ok) {
-            telemetryReader.invalidateStaticCache()
+            app.telemetryReader.invalidateStaticCache()
             KernelAiBridge.syncConfig(prefs.aiConfig.value)
+            app.sampleTelemetryShared(minAgeMs = 0L)
             refreshAllSubsystems()
             val d = RootShell.diagnostics.value
             notify("Root active (UID=${d.uid} · ${d.strategy})")
@@ -202,7 +181,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         refreshIntegrity()
     }
 
-    // --- Loaders ---
+    // --- Loaders (all 1-roundtrip batched under Dispatchers.IO!) ---
 
     fun refreshCpu() = viewModelScope.launch { _cpuState.value = repo.loadCpuFullState() }
     fun refreshGpu() = viewModelScope.launch { _gpuState.value = repo.loadGpuDevfreqState() }
@@ -220,7 +199,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         _historicalSamples.value = samples
         _batterySummary.value = BatteryAnalyticsEngine.computeSummary(
             samples = samples,
-            deepSleepPct = _snapshot.value.deepSleepPct,
+            deepSleepPct = snapshot.value.deepSleepPct,
             wakelocks = wakes
         )
     }
@@ -244,27 +223,58 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         _installedApps.value = list
     }
 
-    // --- CPU Mutations ---
+    // --- CPU Mutations (with instant optimistic UI + fast 1-call refresh) ---
 
     fun setGovernor(policyId: Int, governor: String) = viewModelScope.launch {
-        val ok = repo.setClusterGovernor(policyId, governor)
-        if (ok) {
-            refreshCpu()
-            notify("policy$policyId -> $governor")
-        } else {
-            notify("Failed to set governor $governor")
+        _cpuState.update { st ->
+            st.copy(
+                clusters = st.clusters.map { cl ->
+                    if (cl.policyId == policyId) cl.copy(governor = governor) else cl
+                }
+            )
         }
+        app.updateSnapshotOptimistic { s ->
+            if (policyId == 0) s.copy(littleGov = governor) else s.copy(bigGov = governor)
+        }
+        val ok = repo.setClusterGovernor(policyId, governor)
+        refreshCpu()
+        notify(if (ok) "policy$policyId → $governor" else "Failed to set governor $governor")
     }
 
     fun setClusterFreq(policyId: Int, minKhz: Int? = null, maxKhz: Int? = null) = viewModelScope.launch {
+        _cpuState.update { st ->
+            st.copy(
+                clusters = st.clusters.map { cl ->
+                    if (cl.policyId == policyId) {
+                        cl.copy(
+                            minFreqKhz = minKhz ?: cl.minFreqKhz,
+                            maxFreqKhz = maxKhz ?: cl.maxFreqKhz
+                        )
+                    } else cl
+                }
+            )
+        }
         val ok = repo.setClusterFreqBounds(policyId, minKhz, maxKhz)
-        if (ok) refreshCpu()
+        refreshCpu()
         notify(if (ok) "Frequency updated (policy$policyId)" else "Failed to update frequency")
     }
 
     fun setGovernorParam(policyId: Int, governor: String, param: String, value: String) = viewModelScope.launch {
+        if (param != "boost") {
+            _cpuState.update { st ->
+                st.copy(
+                    clusters = st.clusters.map { cl ->
+                        if (cl.policyId == policyId && cl.governor == governor) {
+                            val nextParams = LinkedHashMap(cl.governorParams)
+                            nextParams[param] = value
+                            cl.copy(governorParams = nextParams)
+                        } else cl
+                    }
+                )
+            }
+        }
         val ok = repo.setGovernorParam(policyId, governor, param, value)
-        if (ok) refreshCpu()
+        refreshCpu()
         notify(if (ok) "$governor/$param = $value" else "Failed: $governor/$param")
     }
 
@@ -273,8 +283,14 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             notify("CPU 0 cannot be offlined")
             return@launch
         }
+        _cpuState.update { st ->
+            val next = LinkedHashMap(st.coreOnline)
+            next[cpuId] = online
+            st.copy(coreOnline = next)
+        }
         val ok = RootShell.writeNode("${KernelPaths.CPU_ROOT}/cpu$cpuId/online", if (online) "1" else "0", label = "CPU$cpuId online")
-        if (ok) refreshCpu()
+        refreshCpu()
+        notify(if (ok) "CPU $cpuId ${if (online) "ON" else "OFF"}" else "Failed to toggle CPU $cpuId")
     }
 
     fun writeKernelNode(path: String, value: String, label: String = "", onDone: (() -> Unit)? = null) = viewModelScope.launch {
@@ -309,6 +325,19 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
 
     fun applyKcalPreset(r: Int, g: Int, b: Int, sat: Int, value: Int, cont: Int, hue: Int, minVal: Int = 35) =
         viewModelScope.launch {
+            _displayHaptics.update {
+                it.copy(
+                    kcalEnabled = true,
+                    kcalRed = r,
+                    kcalGreen = g,
+                    kcalBlue = b,
+                    kcalSat = sat,
+                    kcalVal = value,
+                    kcalCont = cont,
+                    kcalHue = hue,
+                    kcalMin = minVal
+                )
+            }
             val root = KernelPaths.KCAL_ROOT
             RootShell.writeBatch(
                 linkedMapOf(
@@ -342,12 +371,24 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleChargeBypass(suspend: Boolean) = viewModelScope.launch {
         val ok = repo.setChargeBypass(suspend)
-        notify(if (ok) (if (suspend) "Charge Bypass ON" else "Charging Resumed") else "Charge bypass node unsupported")
+        if (ok) {
+            app.updateSnapshotOptimistic { it.copy(chargingSuspended = suspend) }
+            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
+            notify(if (suspend) "Charge Bypass ON (USBIN powering device)" else "Charging Resumed")
+        } else {
+            notify("Charge bypass failed (check root grant in KazeSU)")
+        }
     }
 
     fun setMaxChargeCurrent(ma: Int) = viewModelScope.launch {
         val ok = repo.setMaxChargeCurrentMa(ma)
-        notify(if (ok) "Max charge current: ${ma}mA" else "Charge current limit unsupported")
+        if (ok) {
+            app.updateSnapshotOptimistic { it.copy(maxChargeCurrentMa = ma) }
+            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
+            notify("Max charge current: ${ma}mA")
+        } else {
+            notify("Charge current limit failed or unsupported")
+        }
     }
 
     fun triggerGamingBoost() = viewModelScope.launch {
@@ -364,6 +405,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         refreshCpu()
         refreshGpu()
         refreshMemory()
+        app.sampleTelemetryShared(minAgeMs = 0L)
         _busy.value = false
         notify("${profile.nameEn}: $applied applied" + if (failed > 0) " ($failed skipped)" else "")
     }
@@ -445,6 +487,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         val summary = aiRuntime.applyWorkloadPack(workload)
         refreshCpu()
         refreshGpu()
+        app.sampleTelemetryShared(minAgeMs = 0L)
         notify("Obsidian AI applied: $summary")
     }
 
@@ -476,27 +519,11 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     fun generateReport(reportType: String, title: String) = viewModelScope.launch(Dispatchers.IO) {
         _busy.value = true
         try {
-            val snap = telemetryReader.sample()
+            val snap = app.sampleTelemetryShared(minAgeMs = 0L)
             val integrity = repo.loadObsidianIntegrity()
             val cpu = repo.loadCpuFullState()
-            var samples = db.getTelemetrySamplesSince(System.currentTimeMillis() - 24L * 3_600_000L)
-            if (samples.isEmpty() && (snap.batteryPct > 0 || snap.batteryVoltageMv > 0)) {
-                db.insertTelemetrySample(
-                    TelemetrySample(
-                        timestampMs = System.currentTimeMillis(),
-                        batteryPct = snap.batteryPct,
-                        currentMa = snap.batteryCurrentMa,
-                        voltageMv = snap.batteryVoltageMv,
-                        tempC = snap.batteryTempC,
-                        cpuLoadPct = snap.cpuTotalLoadPct,
-                        gpuBusyPct = snap.gpuBusyPct,
-                        hottestTempC = snap.hottestTempC,
-                        screenOn = true,
-                        charging = snap.batteryStatus.equals("Charging", ignoreCase = true)
-                    )
-                )
-                samples = db.getTelemetrySamplesSince(System.currentTimeMillis() - 24L * 3_600_000L)
-            }
+            app.recordTelemetrySampleIfDue(snap, true, 0L)
+            val samples = db.getTelemetrySamplesSince(System.currentTimeMillis() - 24L * 3_600_000L)
             val wakes = repo.loadTopWakelocks()
             val batSum = BatteryAnalyticsEngine.computeSummary(samples, snap.deepSleepPct, wakes)
             val dmesg = repo.loadDmesg(350).filter { it.level == "E" || it.level == "W" }
@@ -531,11 +558,12 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     fun rollbackAll() = viewModelScope.launch {
         val (okCount, _) = RootShell.rollbackAllChanges()
         refreshCpu()
+        refreshGpu()
         notify("Rolled back $okCount kernel nodes to session baseline")
     }
 
     suspend fun runCustomScript(script: String): String = withContext(Dispatchers.IO) {
-        val res = RootShell.exec(script)
+        val res = RootShell.execBest(script)
         buildString {
             if (res.stdout.isNotBlank()) appendLine(res.stdout)
             if (res.stderr.isNotBlank()) appendLine("[stderr] ${res.stderr}")

@@ -9,52 +9,36 @@ object KernelAiBridge {
     const val ROOT = "/sys/kernel/obsidian_ai"
 
     suspend fun readTelemetry(): KernelAiTelemetry = withContext(Dispatchers.IO) {
-        if (!RootShell.exists("$ROOT/state")) {
-            return@withContext KernelAiTelemetry(available = false)
-        }
-        val res = if (RootShell.rootGranted.value) {
-            RootShell.execRoot(
-                """
-            echo "===CFG==="
-            echo "enabled=$(cat $ROOT/enabled 2>/dev/null)"
-            echo "mode=$(cat $ROOT/mode 2>/dev/null)"
-            echo "interval=$(cat $ROOT/sample_interval_ms 2>/dev/null)"
-            echo "hyst=$(cat $ROOT/hysteresis_ms 2>/dev/null)"
-            echo "override=$(cat $ROOT/override_class 2>/dev/null)"
-            echo "weights=$(cat $ROOT/weights 2>/dev/null)"
-            echo "===STATE==="
-            cat $ROOT/state 2>/dev/null
-            echo "===FEAT==="
-            cat $ROOT/features 2>/dev/null
-            echo "===STATS==="
-            cat $ROOT/stats 2>/dev/null
-                """.trimIndent()
-            )
-        } else {
-            RootShell.exec(
-                """
-            echo "===CFG==="
-            echo "enabled=$(cat $ROOT/enabled 2>/dev/null)"
-            echo "mode=$(cat $ROOT/mode 2>/dev/null)"
-            echo "interval=$(cat $ROOT/sample_interval_ms 2>/dev/null)"
-            echo "hyst=$(cat $ROOT/hysteresis_ms 2>/dev/null)"
-            echo "override=$(cat $ROOT/override_class 2>/dev/null)"
-            echo "weights=$(cat $ROOT/weights 2>/dev/null)"
-            echo "===STATE==="
-            cat $ROOT/state 2>/dev/null
-            echo "===FEAT==="
-            cat $ROOT/features 2>/dev/null
-            echo "===STATS==="
-            cat $ROOT/stats 2>/dev/null
-                """.trimIndent()
-            )
-        }
+        val script = """
+            if [ -e $ROOT/state ]; then
+                rd() { V=""; [ -r "${'$'}1" ] && read -r V < "${'$'}1" 2>/dev/null; }
+                echo "===CFG==="
+                rd "$ROOT/enabled"; echo "enabled=${'$'}V"
+                rd "$ROOT/mode"; echo "mode=${'$'}V"
+                rd "$ROOT/sample_interval_ms"; echo "interval=${'$'}V"
+                rd "$ROOT/hysteresis_ms"; echo "hyst=${'$'}V"
+                rd "$ROOT/override_class"; echo "override=${'$'}V"
+                rd "$ROOT/weights"; echo "weights=${'$'}V"
+                echo "===STATE==="
+                cat $ROOT/state 2>/dev/null
+                echo "===FEAT==="
+                cat $ROOT/features 2>/dev/null
+                echo "===STATS==="
+                cat $ROOT/stats 2>/dev/null
+            else
+                echo "unavailable=1"
+            fi
+        """.trimIndent()
+        val res = RootShell.execBest(script)
         val kv = LinkedHashMap<String, String>()
         for (line in res.out) {
             val idx = line.indexOf('=')
             if (idx > 0) {
                 kv[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
             }
+        }
+        if (kv["unavailable"] == "1" || !kv.containsKey("class_id")) {
+            return@withContext KernelAiTelemetry(available = false)
         }
         val weightsList = kv["weights"].orEmpty().split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }
             .let { if (it.size == 6) it else listOf(0, 0, 0, 0, 0, 0) }

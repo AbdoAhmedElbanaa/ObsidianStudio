@@ -34,40 +34,46 @@ class BatchTelemetryReader {
             probeStaticFlags(rootOk)
         }
 
+        // Uses mksh/POSIX builtin `read -r` for single-line sysfs nodes (~8 forks total vs ~170 forks previously!)
         val script = """
+            rd() { V=""; [ -r "${'$'}1" ] && read -r V < "${'$'}1" 2>/dev/null; }
             echo "===STAT==="
             head -n 10 /proc/stat 2>/dev/null
             echo "===CPUS==="
             for c in 0 1 2 3 4 5 6 7; do
-                on=$(cat /sys/devices/system/cpu/cpu${'$'}c/online 2>/dev/null)
-                [ -z "${'$'}on" ] && on=1
-                cur=$(cat /sys/devices/system/cpu/cpu${'$'}c/cpufreq/scaling_cur_freq 2>/dev/null)
-                [ -z "${'$'}cur" ] && cur=$(cat /sys/devices/system/cpu/cpu${'$'}c/cpufreq/cpuinfo_cur_freq 2>/dev/null)
-                max=$(cat /sys/devices/system/cpu/cpu${'$'}c/cpufreq/scaling_max_freq 2>/dev/null)
-                [ -z "${'$'}max" ] && max=$(cat /sys/devices/system/cpu/cpu${'$'}c/cpufreq/cpuinfo_max_freq 2>/dev/null)
-                echo "${'$'}c:${'$'}on:${'$'}{cur:-0}:${'$'}{max:-0}"
+                rd "/sys/devices/system/cpu/cpu${'$'}c/online"; on="${'$'}{V:-1}"
+                rd "/sys/devices/system/cpu/cpu${'$'}c/cpufreq/scaling_cur_freq"; cur="${'$'}V"
+                [ -z "${'$'}cur" ] && { rd "/sys/devices/system/cpu/cpu${'$'}c/cpufreq/cpuinfo_cur_freq"; cur="${'$'}V"; }
+                rd "/sys/devices/system/cpu/cpu${'$'}c/cpufreq/scaling_max_freq"; mx="${'$'}V"
+                [ -z "${'$'}mx" ] && { rd "/sys/devices/system/cpu/cpu${'$'}c/cpufreq/cpuinfo_max_freq"; mx="${'$'}V"; }
+                echo "${'$'}c:${'$'}on:${'$'}{cur:-0}:${'$'}{mx:-0}"
             done
             echo "===GOVS==="
-            echo "p0_gov=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)"
-            echo "p6_gov=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_governor 2>/dev/null || cat /sys/devices/system/cpu/cpu6/cpufreq/scaling_governor 2>/dev/null)"
-            echo "p0_cur=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null || cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null)"
-            echo "p0_max=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null)"
-            echo "p6_cur=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_cur_freq 2>/dev/null || cat /sys/devices/system/cpu/cpu6/cpufreq/scaling_cur_freq 2>/dev/null)"
-            echo "p6_max=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq 2>/dev/null || cat /sys/devices/system/cpu/cpu6/cpufreq/scaling_max_freq 2>/dev/null)"
+            for p in 0 6; do
+                rd "/sys/devices/system/cpu/cpufreq/policy${'$'}p/scaling_governor"
+                [ -z "${'$'}V" ] && rd "/sys/devices/system/cpu/cpu${'$'}p/cpufreq/scaling_governor"
+                echo "p${'$'}{p}_gov=${'$'}V"
+                rd "/sys/devices/system/cpu/cpufreq/policy${'$'}p/scaling_cur_freq"
+                [ -z "${'$'}V" ] && rd "/sys/devices/system/cpu/cpu${'$'}p/cpufreq/scaling_cur_freq"
+                echo "p${'$'}{p}_cur=${'$'}V"
+                rd "/sys/devices/system/cpu/cpufreq/policy${'$'}p/scaling_max_freq"
+                [ -z "${'$'}V" ] && rd "/sys/devices/system/cpu/cpu${'$'}p/cpufreq/scaling_max_freq"
+                echo "p${'$'}{p}_max=${'$'}V"
+            done
             echo "===GPU==="
-            echo "mhz=$(cat /sys/class/kgsl/kgsl-3d0/clock_mhz 2>/dev/null)"
-            echo "gpuclk=$(cat /sys/class/kgsl/kgsl-3d0/gpuclk 2>/dev/null)"
-            echo "max_mhz=$(cat /sys/class/kgsl/kgsl-3d0/max_clock_mhz 2>/dev/null)"
-            echo "busy=$(cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage 2>/dev/null)"
-            echo "temp=$(cat /sys/class/kgsl/kgsl-3d0/temp 2>/dev/null)"
-            echo "gov=$(cat /sys/class/kgsl/kgsl-3d0/devfreq/governor 2>/dev/null)"
+            rd "/sys/class/kgsl/kgsl-3d0/clock_mhz"; echo "mhz=${'$'}V"
+            rd "/sys/class/kgsl/kgsl-3d0/gpuclk"; echo "gpuclk=${'$'}V"
+            rd "/sys/class/kgsl/kgsl-3d0/max_clock_mhz"; echo "max_mhz=${'$'}V"
+            rd "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"; echo "busy=${'$'}V"
+            rd "/sys/class/kgsl/kgsl-3d0/temp"; echo "temp=${'$'}V"
+            rd "/sys/class/kgsl/kgsl-3d0/devfreq/governor"; echo "gov=${'$'}V"
             echo "===MEM==="
             grep -E "^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree):" /proc/meminfo 2>/dev/null
             echo "===ZRAM==="
-            echo "disk=$(cat /sys/block/zram0/disksize 2>/dev/null)"
-            echo "algo=$(cat /sys/block/zram0/comp_algorithm 2>/dev/null)"
-            echo "mm=$(cat /sys/block/zram0/mm_stat 2>/dev/null)"
-            echo "mglru=$(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null)"
+            rd "/sys/block/zram0/disksize"; echo "disk=${'$'}V"
+            rd "/sys/block/zram0/comp_algorithm"; echo "algo=${'$'}V"
+            rd "/sys/block/zram0/mm_stat"; echo "mm=${'$'}V"
+            rd "/sys/kernel/mm/lru_gen/enabled"; echo "mglru=${'$'}V"
             echo "===PSI_CPU==="
             cat /proc/pressure/cpu 2>/dev/null
             echo "===PSI_MEM==="
@@ -75,19 +81,19 @@ class BatchTelemetryReader {
             echo "===PSI_IO==="
             cat /proc/pressure/io 2>/dev/null
             echo "===BAT==="
-            for k in capacity status health temp voltage_now current_now cycle_count charge_full charge_full_design input_suspend charging_enabled constant_charge_current_max; do
-                val=$(cat /sys/class/power_supply/battery/${'$'}k 2>/dev/null)
-                [ -z "${'$'}val" ] && val=$(cat /sys/class/power_supply/bms/${'$'}k 2>/dev/null)
-                echo "${'$'}k=${'$'}val"
+            for k in capacity status health temp voltage_now current_now cycle_count charge_full charge_full_design battery_charging_enabled charging_enabled input_suspend constant_charge_current_max; do
+                rd "/sys/class/power_supply/battery/${'$'}k"
+                [ -z "${'$'}V" ] && rd "/sys/class/power_supply/bms/${'$'}k"
+                echo "${'$'}k=${'$'}V"
             done
-            ut=$(cat /sys/class/power_supply/usb/real_type 2>/dev/null)
-            [ -z "${'$'}ut" ] && ut=$(cat /sys/class/power_supply/usb/type 2>/dev/null)
-            echo "usb_type=${'$'}ut"
+            rd "/sys/class/power_supply/usb/real_type"
+            [ -z "${'$'}V" ] && rd "/sys/class/power_supply/usb/type"
+            echo "usb_type=${'$'}V"
             echo "===THERM==="
             for z in /sys/class/thermal/thermal_zone*; do
                 [ -d "${'$'}z" ] || continue
-                t=$(cat "${'$'}z/type" 2>/dev/null)
-                v=$(cat "${'$'}z/temp" 2>/dev/null)
+                rd "${'$'}z/type"; t="${'$'}V"
+                rd "${'$'}z/temp"; v="${'$'}V"
                 [ -n "${'$'}t" ] && [ -n "${'$'}v" ] && echo "${'$'}{z##*/thermal_zone}|${'$'}t|${'$'}v"
             done
             echo "===NET==="
@@ -153,7 +159,9 @@ class BatchTelemetryReader {
             ((chargeFull.toFloat() / chargeDesign.toFloat()) * 100f).coerceIn(0f, 110f)
         } else 0f
         val maxChargeMa = KernelParsers.normalizeCapacityMah(batMap["constant_charge_current_max"]?.toLongOrNull())
-        val suspended = batMap["input_suspend"]?.trim() == "1" || batMap["charging_enabled"]?.trim() == "0"
+        val suspended = (batMap["battery_charging_enabled"]?.trim() == "0") ||
+            (batMap["charging_enabled"]?.trim() == "0") ||
+            (batMap["input_suspend"]?.trim() == "1")
 
         val thermals = sections["THERM"].orEmpty().mapNotNull { line ->
             val p = line.split('|')
