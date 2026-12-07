@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
 
 class ObsidianApplication : Application() {
 
@@ -43,6 +44,7 @@ class ObsidianApplication : Application() {
 
     @Volatile
     private var lastSampleElapsedMs: Long = 0L
+    private val optimisticVersion = AtomicLong(0L)
 
     override fun onCreate() {
         super.onCreate()
@@ -73,14 +75,22 @@ class ObsidianApplication : Application() {
             if (lastSampleElapsedMs > 0L && recheckNow - lastSampleElapsedMs < minAgeMs) {
                 return@withLock _liveSnapshot.value
             }
+            val startOptVer = optimisticVersion.get()
             val snap = telemetryReader.sample()
             lastSampleElapsedMs = android.os.SystemClock.elapsedRealtime()
-            _liveSnapshot.value = snap
-            snap
+            if (optimisticVersion.get() == startOptVer) {
+                _liveSnapshot.value = snap
+                snap
+            } else {
+                // User applied an optimistic mutation while this background poll was in flight;
+                // keep the optimistic snapshot until the post-write verification refresh runs.
+                _liveSnapshot.value
+            }
         }
     }
 
     fun updateSnapshotOptimistic(transform: (HardwareSnapshot) -> HardwareSnapshot) {
+        optimisticVersion.incrementAndGet()
         _liveSnapshot.value = transform(_liveSnapshot.value)
     }
 

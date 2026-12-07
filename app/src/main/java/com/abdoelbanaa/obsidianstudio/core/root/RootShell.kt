@@ -1,5 +1,6 @@
 package com.abdoelbanaa.obsidianstudio.core.root
 
+import android.os.SystemClock
 import com.abdoelbanaa.obsidianstudio.core.model.ChangeAuditEntry
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
@@ -8,6 +9,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 data class ShellResult(
     val success: Boolean,
@@ -53,6 +57,14 @@ object RootShell {
     private val originalValues = LinkedHashMap<String, String>()
     private val shellLock = Any()
 
+    private const val DEFAULT_CMD_TIMEOUT_MS = 12_000L
+    private const val PROBE_META_TIMEOUT_MS = 2_500L
+    private const val PROBE_FAIL_COOLDOWN_MS = 2_500L
+
+    private val shellExecPool = Executors.newCachedThreadPool { r ->
+        Thread(r, "obsidian-shell-io").apply { isDaemon = true }
+    }
+
     @Volatile
     private var rootShell: Shell? = null
 
@@ -61,6 +73,63 @@ object RootShell {
 
     @Volatile
     private var cachedKernelConfig: String? = null
+
+    @Volatile
+    private var lastProbeFailElapsedMs: Long = 0L
+
+    /**
+     * Isolates every command sent to libsu's persistent interactive shell from fd 0 (STDIN).
+     * Without `</dev/null`, binder/CLI subprocesses (`ksud`, `dumpsys`, `cmd appops`, `am`,
+     * `settings`, `dmesg`, custom scripts) can consume libsu's internal END_UUID sentinel from
+     * STDIN and permanently deadlock every subsequent root read/write.
+     */
+    internal fun wrapNoStdin(commands: Array<out String>): String {
+        val body = commands.joinToString("\n").trim()
+        if (body.isEmpty()) return ":"
+        return "{\n$body\n} </dev/null"
+    }
+
+    private fun runJobBounded(
+        shell: Shell,
+        wrappedCommand: String,
+        timeoutMs: Long,
+        discardOnTimeout: Boolean
+    ): ShellResult {
+        val out = mutableListOf<String>()
+        val err = mutableListOf<String>()
+        val future = shellExecPool.submit<ShellResult> {
+            val res = shell.newJob().add(wrappedCommand).to(out, err).exec()
+            ShellResult(res.isSuccess, out.toList(), err.toList(), res.code)
+        }
+        return try {
+            future.get(timeoutMs.coerceAtLeast(500L), TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            future.cancel(true)
+            if (discardOnTimeout) {
+                discardShellAsync(shell)
+            }
+            _diagnostics.value = _diagnostics.value.copy(
+                lastError = "Shell command timed out (${timeoutMs}ms)"
+            )
+            ShellResult(false, out.toList(), listOf("Command timed out (${timeoutMs}ms)"), -124)
+        } catch (t: Throwable) {
+            future.cancel(true)
+            val cause = t.cause ?: t
+            if (discardOnTimeout) {
+                discardShellAsync(shell)
+            }
+            ShellResult(false, out.toList(), listOf(cause.message ?: "Shell execution error"), -1)
+        }
+    }
+
+    private fun discardShellAsync(shell: Shell?) {
+        if (shell == null) return
+        synchronized(shellLock) {
+            if (shell === rootShell) rootShell = null
+            if (shell === fallbackNonRootShell) fallbackNonRootShell = null
+        }
+        shellExecPool.execute { closeQuietly(shell) }
+    }
 
     fun configure() {
         Shell.enableVerboseLogging = false
@@ -87,42 +156,48 @@ object RootShell {
                     _rootGranted.value = true
                     return@withContext true
                 }
+                val sinceFail = SystemClock.elapsedRealtime() - lastProbeFailElapsedMs
+                if (lastProbeFailElapsedMs > 0L && sinceFail in 0 until PROBE_FAIL_COOLDOWN_MS) {
+                    return@withContext false
+                }
+            } else {
+                lastProbeFailElapsedMs = 0L
             }
 
-            closeQuietly(rootShell)
+            discardShellAsync(rootShell)
             rootShell = null
             cachedKernelConfig = null
             try {
                 Shell.getCachedShell()?.let { cached ->
-                    if (!cached.isRoot || forceReconnect) closeQuietly(cached)
+                    if (!cached.isRoot || forceReconnect) shellExecPool.execute { closeQuietly(cached) }
                 }
             } catch (_: Throwable) {
             }
 
             val strategies: List<Pair<String, () -> Shell>> = listOf(
                 "/system/bin/su --mount-master" to {
-                    Shell.Builder.create().setTimeout(8).build("/system/bin/su", "--mount-master")
+                    Shell.Builder.create().setTimeout(4).build("/system/bin/su", "--mount-master")
                 },
                 "/system/bin/su" to {
-                    Shell.Builder.create().setTimeout(8).build("/system/bin/su")
+                    Shell.Builder.create().setTimeout(4).build("/system/bin/su")
                 },
                 "su --mount-master" to {
-                    Shell.Builder.create().setTimeout(8).build("su", "--mount-master")
+                    Shell.Builder.create().setTimeout(4).build("su", "--mount-master")
                 },
                 "su" to {
-                    Shell.Builder.create().setTimeout(8).build("su")
+                    Shell.Builder.create().setTimeout(4).build("su")
                 },
                 "/sbin/su" to {
-                    Shell.Builder.create().setTimeout(8).build("/sbin/su")
+                    Shell.Builder.create().setTimeout(4).build("/sbin/su")
                 },
                 "/debug_ramdisk/su" to {
-                    Shell.Builder.create().setTimeout(8).build("/debug_ramdisk/su")
+                    Shell.Builder.create().setTimeout(4).build("/debug_ramdisk/su")
                 },
                 "/data/adb/ksu/bin/su" to {
-                    Shell.Builder.create().setTimeout(8).build("/data/adb/ksu/bin/su")
+                    Shell.Builder.create().setTimeout(4).build("/data/adb/ksu/bin/su")
                 },
                 "libsu default" to {
-                    Shell.Builder.create().setFlags(Shell.FLAG_MOUNT_MASTER).setTimeout(8).build()
+                    Shell.Builder.create().setFlags(Shell.FLAG_MOUNT_MASTER).setTimeout(4).build()
                 }
             )
 
@@ -132,13 +207,40 @@ object RootShell {
                 try {
                     candidate = factory()
                     if (candidate.isAlive && verifyUidZero(candidate)) {
-                        val idRes = candidate.newJob()
-                            .add("id -Z 2>/dev/null; /data/adb/ksud -V 2>/dev/null || /data/adb/ksu/bin/ksud -V 2>/dev/null || echo KazeSU/SU")
-                            .to(mutableListOf(), mutableListOf())
-                            .exec()
+                        val metaCmd = wrapNoStdin(
+                            arrayOf(
+                                "id -Z 2>/dev/null || echo ''",
+                                "if [ -x /data/adb/ksud ]; then timeout 1 /data/adb/ksud -V 2>/dev/null || echo KazeSU/KSU; " +
+                                    "elif [ -x /data/adb/ksu/bin/ksud ]; then timeout 1 /data/adb/ksu/bin/ksud -V 2>/dev/null || echo KazeSU/KSU; " +
+                                    "else echo KazeSU/SU; fi"
+                            )
+                        )
+                        val idRes = runJobBounded(candidate, metaCmd, PROBE_META_TIMEOUT_MS, discardOnTimeout = false)
+                        if (idRes.code == -124 || !candidate.isAlive) {
+                            // Metadata subcommand stalled; discard and spawn a clean verified shell without ksud
+                            shellExecPool.execute { closeQuietly(candidate) }
+                            val clean = factory()
+                            if (clean.isAlive && verifyUidZero(clean)) {
+                                rootShell = clean
+                                lastProbeFailElapsedMs = 0L
+                                _rootGranted.value = true
+                                _diagnostics.value = RootDiagnostics(
+                                    granted = true,
+                                    uid = 0,
+                                    seContext = "",
+                                    strategy = name,
+                                    suVersion = "KazeSU/SU",
+                                    lastError = ""
+                                )
+                                return@withContext true
+                            }
+                            shellExecPool.execute { closeQuietly(clean) }
+                            continue
+                        }
                         val seCtx = idRes.out.getOrNull(0).orEmpty().trim()
-                        val suVer = idRes.out.getOrNull(1).orEmpty().trim()
+                        val suVer = idRes.out.getOrNull(1).orEmpty().trim().ifBlank { "KazeSU/SU" }
                         rootShell = candidate
+                        lastProbeFailElapsedMs = 0L
                         _rootGranted.value = true
                         _diagnostics.value = RootDiagnostics(
                             granted = true,
@@ -150,14 +252,15 @@ object RootShell {
                         )
                         return@withContext true
                     } else {
-                        closeQuietly(candidate)
+                        shellExecPool.execute { closeQuietly(candidate) }
                     }
                 } catch (t: Throwable) {
                     lastErr = "$name: ${t.message ?: t.javaClass.simpleName}"
-                    closeQuietly(candidate)
+                    shellExecPool.execute { closeQuietly(candidate) }
                 }
             }
 
+            lastProbeFailElapsedMs = SystemClock.elapsedRealtime()
             _rootGranted.value = false
             _diagnostics.value = RootDiagnostics(
                 granted = false,
@@ -172,13 +275,8 @@ object RootShell {
     }
 
     private fun verifyUidZero(shell: Shell): Boolean {
-        return try {
-            val out = mutableListOf<String>()
-            val res = shell.newJob().add("id -u").to(out, mutableListOf()).exec()
-            res.isSuccess && out.firstOrNull()?.trim() == "0"
-        } catch (_: Throwable) {
-            false
-        }
+        val res = runJobBounded(shell, wrapNoStdin(arrayOf("id -u")), PROBE_META_TIMEOUT_MS, discardOnTimeout = false)
+        return res.success && res.out.firstOrNull()?.trim() == "0"
     }
 
     private fun ensureShellForExec(requireRoot: Boolean): Shell? {
@@ -197,9 +295,10 @@ object RootShell {
             for (cmd in quickCandidates) {
                 var s: Shell? = null
                 try {
-                    s = Shell.Builder.create().setTimeout(6).build(*cmd)
+                    s = Shell.Builder.create().setTimeout(4).build(*cmd)
                     if (s.isAlive && verifyUidZero(s)) {
                         rootShell = s
+                        lastProbeFailElapsedMs = 0L
                         _rootGranted.value = true
                         if (!_diagnostics.value.granted) {
                             _diagnostics.value = _diagnostics.value.copy(
@@ -211,10 +310,10 @@ object RootShell {
                         }
                         return s
                     } else {
-                        closeQuietly(s)
+                        shellExecPool.execute { closeQuietly(s) }
                     }
                 } catch (_: Throwable) {
-                    closeQuietly(s)
+                    shellExecPool.execute { closeQuietly(s) }
                 }
             }
 
@@ -224,7 +323,7 @@ object RootShell {
             val nonRoot = fallbackNonRootShell
             if (nonRoot != null && nonRoot.isAlive) return nonRoot
             return try {
-                val sh = Shell.Builder.create().setFlags(Shell.FLAG_NON_ROOT_SHELL).setTimeout(6).build("/system/bin/sh")
+                val sh = Shell.Builder.create().setFlags(Shell.FLAG_NON_ROOT_SHELL).setTimeout(4).build("/system/bin/sh")
                 fallbackNonRootShell = sh
                 sh
             } catch (_: Throwable) {
@@ -234,28 +333,44 @@ object RootShell {
     }
 
     suspend fun exec(vararg commands: String): ShellResult = withContext(Dispatchers.IO) {
-        execInternal(requireRoot = false, commands = commands)
+        execInternal(requireRoot = false, timeoutMs = DEFAULT_CMD_TIMEOUT_MS, commands = commands)
     }
 
     suspend fun execRoot(vararg commands: String): ShellResult = withContext(Dispatchers.IO) {
-        execInternal(requireRoot = true, commands = commands)
+        execInternal(requireRoot = true, timeoutMs = DEFAULT_CMD_TIMEOUT_MS, commands = commands)
     }
 
     /**
      * Executes using uid=0 root whenever available, falling back to non-root shell otherwise.
      */
     suspend fun execBest(vararg commands: String): ShellResult = withContext(Dispatchers.IO) {
-        if (_rootGranted.value || rootShell?.isAlive == true) {
-            execInternal(requireRoot = true, commands = commands)
-        } else {
-            execInternal(requireRoot = false, commands = commands)
-        }
+        val useRoot = _rootGranted.value || rootShell?.isAlive == true
+        execInternal(requireRoot = useRoot, timeoutMs = DEFAULT_CMD_TIMEOUT_MS, commands = commands)
+    }
+
+    /**
+     * Long-running command executor (e.g. ZRAM swapoff/mkswap, FSTRIM) with custom watchdog timeout.
+     */
+    suspend fun execBestLong(command: String, timeoutMs: Long = 45_000L): ShellResult = withContext(Dispatchers.IO) {
+        val useRoot = _rootGranted.value || rootShell?.isAlive == true
+        execInternal(requireRoot = useRoot, timeoutMs = timeoutMs, commands = arrayOf(command))
+    }
+
+    /**
+     * Runs an arbitrary user-supplied script in a child `sh -c` with `</dev/null` so `exit` or
+     * syntax errors can never terminate or desynchronize libsu's persistent root daemon.
+     */
+    suspend fun execScriptIsolated(script: String, timeoutMs: Long = 35_000L): ShellResult = withContext(Dispatchers.IO) {
+        val useRoot = _rootGranted.value || rootShell?.isAlive == true
+        val cmd = "sh -c ${shellQuote(script)} </dev/null"
+        execInternal(requireRoot = useRoot, timeoutMs = timeoutMs, commands = arrayOf(cmd))
     }
 
     fun execBlocking(vararg commands: String): ShellResult =
-        execInternal(requireRoot = false, commands = commands)
+        execInternal(requireRoot = false, timeoutMs = DEFAULT_CMD_TIMEOUT_MS, commands = commands)
 
-    private fun execInternal(requireRoot: Boolean, vararg commands: String): ShellResult {
+    private fun execInternal(requireRoot: Boolean, timeoutMs: Long, vararg commands: String): ShellResult {
+        val wrapped = wrapNoStdin(commands)
         val shell = ensureShellForExec(requireRoot)
             ?: return ShellResult(
                 success = false,
@@ -263,20 +378,13 @@ object RootShell {
                 err = listOf("Root shell unavailable (grant Obsidian Studio in KazeSU Manager)"),
                 code = -13
             )
-        return try {
-            val out = mutableListOf<String>()
-            val err = mutableListOf<String>()
-            val res = shell.newJob().add(*commands).to(out, err).exec()
-            ShellResult(res.isSuccess, out, err, res.code)
-        } catch (t: Throwable) {
-            synchronized(shellLock) {
-                if (shell === rootShell) {
-                    closeQuietly(rootShell)
-                    rootShell = null
-                }
-            }
-            ShellResult(false, emptyList(), listOf(t.message ?: "Shell execution error"), -1)
+        val first = runJobBounded(shell, wrapped, timeoutMs, discardOnTimeout = true)
+        if (requireRoot && first.code == -1 && first.out.isEmpty() && !shell.isAlive) {
+            // Persistent su daemon was recycled mid-call; transparently reconnect & retry once.
+            val retryShell = ensureShellForExec(requireRoot = true) ?: return first
+            return runJobBounded(retryShell, wrapped, timeoutMs, discardOnTimeout = true)
         }
+        return first
     }
 
     /**

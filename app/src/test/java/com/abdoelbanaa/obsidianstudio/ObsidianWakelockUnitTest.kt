@@ -5,6 +5,7 @@ import com.abdoelbanaa.obsidianstudio.core.kernel.KernelParsers
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelPaths
 import com.abdoelbanaa.obsidianstudio.core.kernel.WakelockCatalog
 import com.abdoelbanaa.obsidianstudio.core.model.*
+import com.abdoelbanaa.obsidianstudio.core.root.RootShell
 import com.abdoelbanaa.obsidianstudio.ui.components.ActionToastClassifier
 import com.abdoelbanaa.obsidianstudio.ui.components.ActionToastPhase
 import kotlinx.serialization.encodeToString
@@ -385,5 +386,14 @@ class ObsidianWakelockUnitTest {
         assertEquals(30L, dbgEntries[0].activeCount)
         assertEquals(2500L, dbgEntries[0].totalTimeMs)
         assertEquals(1100L, dbgEntries[0].preventSuspendTimeMs)
+    }
+
+    @Test
+    fun rootShellWrapNoStdin_isolatesSubprocessesFromLibsuPipe() {
+        assertEquals(":", RootShell.wrapNoStdin(arrayOf("", "   ")))
+        val single = RootShell.wrapNoStdin(arrayOf("id -u"))
+        assertEquals("{\nid -u\n} </dev/null", single)
+        val multiWithComment = RootShell.wrapNoStdin(arrayOf("dumpsys deviceidle", "# trailing comment"))
+        assertEquals("{\ndumpsys deviceidle\n# trailing comment\n} </dev/null", multiWithComment)
     }
 }

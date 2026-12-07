@@ -588,7 +588,7 @@ class KernelRepository {
             mkswap /dev/block/zram0 >/dev/null
             swapon -p 32758 /dev/block/zram0 || swapon /dev/block/zram0
         """.trimIndent()
-        RootShell.execBest(cmd).success
+        RootShell.execBestLong(cmd, timeoutMs = 45_000L).success
     }
 
     suspend fun compactZram(): Boolean = RootShell.writeNode("${KernelPaths.ZRAM0}/compact", "1", label = "ZRAM Compact")
@@ -1125,7 +1125,7 @@ class KernelRepository {
     }
 
     suspend fun runFstrim(): String = withContext(Dispatchers.IO) {
-        val res = RootShell.execBest("for m in /data /cache /system; do [ -d \$m ] && fstrim -v \$m 2>&1; done")
+        val res = RootShell.execBestLong("for m in /data /cache /system; do [ -d \$m ] && fstrim -v \$m 2>&1; done", timeoutMs = 45_000L)
         res.stdout.ifBlank { "FSTRIM completed." }
     }
 
@@ -1617,7 +1617,7 @@ class KernelRepository {
         if (clean.isEmpty()) return@withContext false
         val qVal = RootShell.shellQuote(clean)
         val qPath = RootShell.shellQuote(KernelPaths.BOEFFLA_WL_FORCE_RELAX)
-        RootShell.execRoot("[ -e $qPath ] && printf '%s\n' $qVal > $qPath").success
+        RootShell.execRoot("[ -e $qPath ] && printf '%s\\n' $qVal > $qPath").success
     }
 
     suspend fun resetWakelockBlockedStats(): Boolean = withContext(Dispatchers.IO) {
@@ -1630,7 +1630,7 @@ class KernelRepository {
         if (clean.isEmpty()) return@withContext false
         val qVal = RootShell.shellQuote(clean)
         val qPath = RootShell.shellQuote(KernelPaths.SYS_POWER_WAKE_UNLOCK)
-        RootShell.execRoot("[ -e $qPath ] && printf '%s\n' $qVal > $qPath").success
+        RootShell.execRoot("[ -e $qPath ] && printf '%s\\n' $qVal > $qPath").success
     }
 
     suspend fun isWakelockConfigSyncedWithKernel(config: WakelockPowerConfig): Boolean = withContext(Dispatchers.IO) {
@@ -1725,7 +1725,7 @@ class KernelRepository {
         // Handle empty-string clear on wakelock_blocker explicitly (writeBatch may skip blank reads)
         if (hasBlocker && ((hasObsidianV2 && formattedRules.isEmpty()) || (!hasObsidianV2 && !config.blockerEnabled))) {
             val qPath = RootShell.shellQuote(KernelPaths.BOEFFLA_WL_LIST)
-            if (RootShell.execRoot("printf '\n' > $qPath").success && applied == 0) {
+            if (RootShell.execRoot("printf '\\n' > $qPath").success && applied == 0) {
                 applied++
             }
         }
@@ -1880,7 +1880,7 @@ class KernelRepository {
             rd() { V=""; [ -r "${'$'}1" ] && read -r V < "${'$'}1" 2>/dev/null; }
             rd "${KernelPaths.PROC_VERSION}"; echo "banner=${'$'}V"
             rd "${KernelPaths.PROC_OSRELEASE}"; echo "uts=${'$'}V"
-            echo "su_ver=$(/data/adb/ksud -V 2>/dev/null || /data/adb/ksu/bin/ksud -V 2>/dev/null)"
+            echo "su_ver=$(timeout 1 /data/adb/ksud -V </dev/null 2>/dev/null || timeout 1 /data/adb/ksu/bin/ksud -V </dev/null 2>/dev/null)"
             echo "ksu_dir=$( ([ -d /data/adb/ksu ] || [ -x /data/adb/ksud ]) && echo 1 || echo 0 )"
             sus_bin=""
             for sb in /data/adb/ksu/bin/ksu_susfs /data/adb/modules/susfs4ksu/ksu_susfs /data/adb/modules/susfs4ksu/system/bin/ksu_susfs /system/bin/ksu_susfs; do
