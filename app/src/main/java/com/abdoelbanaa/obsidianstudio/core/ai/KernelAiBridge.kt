@@ -47,7 +47,7 @@ object KernelAiBridge {
             available = true,
             enabled = kv["enabled"] == "1",
             mode = kv["mode"]?.toIntOrNull() ?: 3,
-            sampleIntervalMs = kv["interval"]?.toIntOrNull() ?: 500,
+            sampleIntervalMs = kv["interval"]?.toIntOrNull() ?: 1000,
             hysteresisMs = kv["hyst"]?.toIntOrNull() ?: 2500,
             overrideClass = kv["override"]?.toIntOrNull() ?: -1,
             classId = kv["class_id"]?.toIntOrNull() ?: 1,

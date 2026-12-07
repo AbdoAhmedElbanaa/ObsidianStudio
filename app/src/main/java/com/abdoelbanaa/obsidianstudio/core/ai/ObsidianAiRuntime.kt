@@ -194,12 +194,20 @@ class ObsidianAiRuntime(
                 )
             }
             is AiActionDirective.RestorePrevious -> {
-                val prof = profileEngine.findById(directive.restoreProfileId) ?: profileEngine.findById("daily_smooth")
+                val prof = profileEngine.findById(directive.restoreProfileId) ?: profileEngine.findById("stock_obsidian")
                 if (prof != null) {
                     profileEngine.applyProfile(prof)
                 }
-                if (directive.exitedClass == AiWorkloadClass.GAMING && cfg.gamingAutoBypassCharge) {
-                    kernelRepo.setChargeBypass(false)
+                if (directive.exitedClass == AiWorkloadClass.GAMING) {
+                    if (cfg.gamingAutoBypassCharge) {
+                        kernelRepo.setChargeBypass(false)
+                    }
+                    if (cfg.gamingThermalSconfig && RootShell.exists(KernelPaths.XIAOMI_THERMAL_SCONFIG)) {
+                        RootShell.writeNode(KernelPaths.XIAOMI_THERMAL_SCONFIG, "0", "AI Thermal Default Restore")
+                    }
+                    if (RootShell.exists(KernelPaths.ADRENO_IDLER_ACTIVE)) {
+                        RootShell.writeNode(KernelPaths.ADRENO_IDLER_ACTIVE, "Y", "AI Restore Adreno Idler", recordAudit = false)
+                    }
                 }
                 logDecision(
                     cls = AiWorkloadClass.DAILY_SMOOTH,
@@ -207,7 +215,7 @@ class ObsidianAiRuntime(
                     pkg = result.features.foregroundPackage,
                     label = result.features.foregroundLabel,
                     action = "RESTORED",
-                    details = "Exited ${directive.exitedClass.titleEn} → Restored ${prof?.nameEn ?: "Daily"}",
+                    details = "Exited ${directive.exitedClass.titleEn} → Restored ${prof?.nameEn ?: "BatteryPro Default"}",
                     infUs = result.inferenceMicros
                 )
             }
@@ -233,6 +241,9 @@ class ObsidianAiRuntime(
                 }
                 if (cfg.gamingGpuNoNap) {
                     RootShell.writeNode("${KernelPaths.KGSL_ROOT}/force_no_nap", "1", "AI GPU No-Nap")
+                    if (RootShell.exists(KernelPaths.ADRENO_IDLER_ACTIVE)) {
+                        RootShell.writeNode(KernelPaths.ADRENO_IDLER_ACTIVE, "N", "AI Pause Adreno Idler", recordAudit = false)
+                    }
                     actions.add("GPU No-Nap")
                 }
                 if (cfg.gamingAutoBypassCharge && features.isCharging) {
@@ -279,7 +290,7 @@ class ObsidianAiRuntime(
                 }
             }
             else -> {
-                profileEngine.findById("daily_smooth")?.let {
+                profileEngine.findById("stock_obsidian")?.let {
                     profileEngine.applyProfile(it)
                     actions.add(it.nameEn)
                 }

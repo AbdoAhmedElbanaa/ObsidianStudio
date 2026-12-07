@@ -30,7 +30,7 @@ class AiDecisionEngine {
 
     var activeBoostedClass: AiWorkloadClass? = null
         private set
-    private var savedBaselineProfileId: String = "daily_smooth"
+    private var savedBaselineProfileId: String = "stock_obsidian"
     private var exitIdleSinceMs: Long = 0L
 
     private val lastPromptedByKey = HashMap<String, Long>()
