@@ -107,7 +107,8 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
                 compute_bias REAL NOT NULL,
                 accept_count INTEGER NOT NULL,
                 dismiss_count INTEGER NOT NULL,
-                last_seen_ms INTEGER NOT NULL
+                last_seen_ms INTEGER NOT NULL,
+                media_bias REAL NOT NULL DEFAULT 0.0
             )
             """.trimIndent()
         )
@@ -116,6 +117,13 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createAiTables(db)
+        }
+        if (oldVersion < 3) {
+            try {
+                db.execSQL("ALTER TABLE ai_app_memory ADD COLUMN media_bias REAL NOT NULL DEFAULT 0.0")
+            } catch (_: Throwable) {
+                // Column already exists on fresh v3 installs
+            }
         }
     }
 
@@ -362,6 +370,7 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
             put("accept_count", entry.acceptCount)
             put("dismiss_count", entry.dismissCount)
             put("last_seen_ms", entry.lastSeenMs)
+            put("media_bias", entry.mediaBias)
         }
         writableDatabase.insertWithOnConflict("ai_app_memory", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -369,7 +378,7 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
     fun getAiAppMemory(packageName: String): AiAppMemoryEntry? {
         if (packageName.isBlank()) return null
         readableDatabase.rawQuery(
-            "SELECT * FROM ai_app_memory WHERE package_name = ?",
+            "SELECT package_name, app_label, policy, gaming_bias, compute_bias, accept_count, dismiss_count, last_seen_ms, media_bias FROM ai_app_memory WHERE package_name = ?",
             arrayOf(packageName)
         ).use { c ->
             if (c.moveToFirst()) {
@@ -381,7 +390,8 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
                     computeBias = c.getFloat(4),
                     acceptCount = c.getInt(5),
                     dismissCount = c.getInt(6),
-                    lastSeenMs = c.getLong(7)
+                    lastSeenMs = c.getLong(7),
+                    mediaBias = if (c.columnCount > 8) c.getFloat(8) else 0f
                 )
             }
         }
@@ -390,7 +400,10 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
 
     fun getAllAiAppMemories(): List<AiAppMemoryEntry> {
         val list = mutableListOf<AiAppMemoryEntry>()
-        readableDatabase.rawQuery("SELECT * FROM ai_app_memory ORDER BY last_seen_ms DESC", null).use { c ->
+        readableDatabase.rawQuery(
+            "SELECT package_name, app_label, policy, gaming_bias, compute_bias, accept_count, dismiss_count, last_seen_ms, media_bias FROM ai_app_memory ORDER BY last_seen_ms DESC",
+            null
+        ).use { c ->
             while (c.moveToNext()) {
                 list.add(
                     AiAppMemoryEntry(
@@ -401,7 +414,8 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
                         computeBias = c.getFloat(4),
                         acceptCount = c.getInt(5),
                         dismissCount = c.getInt(6),
-                        lastSeenMs = c.getLong(7)
+                        lastSeenMs = c.getLong(7),
+                        mediaBias = if (c.columnCount > 8) c.getFloat(8) else 0f
                     )
                 )
             }
@@ -419,6 +433,6 @@ class ObsidianDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
 
     companion object {
         private const val DB_NAME = "obsidian_studio.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }

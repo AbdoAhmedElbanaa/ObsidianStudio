@@ -42,6 +42,21 @@ enum class AiAppPolicy(val code: String, val titleEn: String, val titleAr: Strin
     }
 }
 
+enum class AiSubsystem(val key: String, val titleAr: String, val titleEn: String) {
+    CPU_PROFILES("cpu", "المعالج والبروفايل", "CPU & Profile"),
+    GPU_IDLER("gpu", "GPU وAdreno Idler", "GPU & Idler"),
+    MEMORY_ZRAM("memory", "الذاكرة وZRAM", "Memory & ZRAM"),
+    FAST_CHARGE("fast_charge", "الشحن السريع وBypass", "FastCharge & Bypass"),
+    WAKELOCK_POWER("wakelock", "Wakelock والطاقة", "Wakelock & Power"),
+    HAPTICS("haptics", "الاهتزاز AW8624", "AW8624 Haptics"),
+    DISPLAY("display", "الشاشة وDC Dimming", "Display & DC"),
+    THERMAL("thermal", "الحماية الحرارية", "Thermal Guard");
+
+    companion object {
+        fun fromKey(key: String): AiSubsystem? = entries.firstOrNull { it.key == key }
+    }
+}
+
 @Serializable
 data class AiScheduleWindow(
     val enabled: Boolean = false,
@@ -77,22 +92,34 @@ data class AiConfig(
     val gamingInstantBoost: Boolean = true,
     val gamingGpuNoNap: Boolean = true,
     val gamingAutoBypassCharge: Boolean = true,
+    val gamingStepDownFastCharge: Boolean = true,
+    val gamingHapticsBoost: Boolean = false,
     val gamingDropCaches: Boolean = false,
     val gamingThermalSconfig: Boolean = true,
     // Heavy Compute / Coding Enhancement Pack
     val computeProfileId: String = "devkit_compile",
     val computeZramCompact: Boolean = true,
     val computeEnsureMglru: Boolean = false,
-    // Predictive Thermal Guard
+    val computeStepDownFastCharge: Boolean = true,
+    // Media & Video Pack
+    val mediaPackEnabled: Boolean = true,
+    val mediaProfileId: String = "daily_smooth",
+    val mediaDcDimming: Boolean = false,
+    // Predictive Thermal Guard & FastChargePro Sync
     val thermalGuardEnabled: Boolean = true,
     val thermalTempTriggerC: Float = 46f,
     val thermalSlopeTriggerCPerMin: Float = 2.2f,
     val thermalPauseCharging: Boolean = true,
+    val thermalStepDownFastCharge: Boolean = true,
     val thermalFallbackProfileId: String = "ultra_battery",
-    // Low Battery Auto-Saver
+    // Low Battery, Night Quiet & WakelockPro Sync
     val lowBatteryGuardEnabled: Boolean = true,
     val lowBatteryThresholdPct: Int = 18,
     val lowBatteryProfileId: String = "ultra_battery",
+    val lowBatteryWakelockBoost: Boolean = true,
+    val nightCoolCharging: Boolean = true,
+    val nightWakelockBoost: Boolean = true,
+    val nightDcDimming: Boolean = false,
     // Smart Time Schedules
     val nightQuietWindow: AiScheduleWindow = AiScheduleWindow(enabled = true, startHour = 23, endHour = 7),
     val workCodingWindow: AiScheduleWindow = AiScheduleWindow(enabled = false, startHour = 9, endHour = 17),
@@ -120,7 +147,13 @@ data class AiFeatureVector(
     val isLandscape: Boolean = false,
     val foregroundPackage: String = "",
     val foregroundLabel: String = "",
-    val fromKernelModule: Boolean = false
+    val fromKernelModule: Boolean = false,
+    // AI v2.0 cross-subsystem context (defaulted for 100% backward compatibility)
+    val isDevComputeApp: Boolean = false,
+    val isMediaApp: Boolean = false,
+    val fastChargeMode: Int = 0,
+    val fastChargeGuardActive: Boolean = false,
+    val wakelockBlockerActive: Boolean = false
 )
 
 @Serializable
@@ -160,6 +193,16 @@ data class KernelAiTelemetry(
 )
 
 @Serializable
+data class AiActiveSession(
+    val targetClass: AiWorkloadClass,
+    val startedAtMs: Long,
+    val baselineProfileId: String,
+    val triggeredBy: String = "AUTO", // AUTO, MANUAL, USER_ACCEPTED, KERNEL_OVERRIDE
+    val controlledSubsystems: List<String> = emptyList(), // AiSubsystem.key values
+    val appliedSummary: String = ""
+)
+
+@Serializable
 data class AiInferenceResult(
     val timestampMs: Long = System.currentTimeMillis(),
     val winner: AiWorkloadClass = AiWorkloadClass.DAILY_SMOOTH,
@@ -169,7 +212,10 @@ data class AiInferenceResult(
     val features: AiFeatureVector = AiFeatureVector(),
     val kernelLink: KernelAiTelemetry = KernelAiTelemetry(),
     val activeScheduleTag: String = "",
-    val currentlyBoostedClass: AiWorkloadClass? = null
+    val currentlyBoostedClass: AiWorkloadClass? = null,
+    val activeSession: AiActiveSession? = null,
+    val nightCoolChargingActive: Boolean = false,
+    val decisionReason: String = ""
 )
 
 @Serializable
@@ -181,7 +227,8 @@ data class AiAppMemoryEntry(
     val computeBias: Float = 0f,
     val acceptCount: Int = 0,
     val dismissCount: Int = 0,
-    val lastSeenMs: Long = System.currentTimeMillis()
+    val lastSeenMs: Long = System.currentTimeMillis(),
+    val mediaBias: Float = 0f
 )
 
 @Serializable
@@ -192,7 +239,20 @@ data class AiDecisionEvent(
     val confidencePct: Int,
     val packageName: String,
     val appLabel: String,
-    val actionTaken: String, // PROMPTED, AUTO_APPLIED, USER_ACCEPTED, USER_ALWAYS_AUTO, USER_DISMISSED, RESTORED, THERMAL_INTERVENED
+    val actionTaken: String, // PROMPTED, AUTO_APPLIED, MANUAL_APPLIED, USER_ACCEPTED, USER_ALWAYS_AUTO, USER_DISMISSED, RESTORED, THERMAL_INTERVENED
     val details: String,
     val inferenceMicros: Long
+)
+
+data class AiLiveFeedbackEvent(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val workload: AiWorkloadClass,
+    val isRestore: Boolean = false,
+    val titleAr: String,
+    val titleEn: String,
+    val detailAr: String = "",
+    val detailEn: String = "",
+    val badge: String = "",
+    val affectedSubsystems: Set<AiSubsystem> = emptySet(),
+    val showToast: Boolean = false
 )

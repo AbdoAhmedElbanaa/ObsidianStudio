@@ -35,6 +35,8 @@ class AiDecisionEngine {
 
     private val lastPromptedByKey = HashMap<String, Long>()
 
+    fun baselineProfileId(): String = savedBaselineProfileId
+
     fun computeScheduleBias(config: AiConfig, hour24: Int): Pair<String, FloatArray> {
         val bias = FloatArray(6)
         val tags = mutableListOf<String>()
@@ -63,12 +65,13 @@ class AiDecisionEngine {
         features: AiFeatureVector,
         kernelLink: KernelAiTelemetry,
         currentActiveProfileId: String,
-        appMemory: AiAppMemoryEntry?
+        appMemory: AiAppMemoryEntry?,
+        perAppRuleActive: Boolean = false
     ): Pair<AiInferenceResult, AiActionDirective> {
         val t0 = System.nanoTime()
         val (schedTag, schedBias) = computeScheduleBias(config, hour24)
 
-        val (winner, probs) = ObsidianNeuralModel.infer(
+        val (rawWinner, probs) = ObsidianNeuralModel.infer(
             features = features,
             appMemory = appMemory,
             scheduleBias = schedBias,
@@ -77,7 +80,10 @@ class AiDecisionEngine {
             lowBatThresholdPct = config.lowBatteryThresholdPct
         )
         val infUs = ((System.nanoTime() - t0) / 1000L).coerceAtLeast(1L)
-        val confPct = ((probs[winner] ?: 0f) * 100f).roundToInt().coerceIn(0, 100)
+
+        val hasKernelOverride = kernelLink.available && kernelLink.overrideClass in 0..5
+        val winner = if (hasKernelOverride) AiWorkloadClass.fromKernelId(kernelLink.overrideClass) else rawWinner
+        val confPct = if (hasKernelOverride) 100 else ((probs[winner] ?: 0f) * 100f).roundToInt().coerceIn(0, 100)
 
         val result = AiInferenceResult(
             timestampMs = nowMs,
@@ -88,18 +94,36 @@ class AiDecisionEngine {
             features = features,
             kernelLink = kernelLink,
             activeScheduleTag = schedTag,
-            currentlyBoostedClass = activeBoostedClass
+            currentlyBoostedClass = activeBoostedClass,
+            decisionReason = when {
+                hasKernelOverride -> "Kernel Override"
+                perAppRuleActive -> "Per-App Rule Active"
+                features.fastChargeGuardActive -> "FastCharge Thermal Guard"
+                else -> ""
+            }
         )
 
         if (!config.enabled || config.operatingMode == AiOperatingMode.SHADOW) {
             return result to AiActionDirective.None
         }
 
-        // Check exit auto-restore if currently boosted into Gaming / Heavy Compute / Thermal
+        // 1. Check exit auto-restore if currently boosted into any workload
         val boosted = activeBoostedClass
-        if (boosted != null && config.autoRestoreOnExit) {
-            val stillInBoosted = (winner == boosted) ||
-                (boosted == AiWorkloadClass.GAMING && features.isGameCategory && features.gpuBusyPct >= 18f)
+        if (boosted != null && config.autoRestoreOnExit && !hasKernelOverride) {
+            val stillInBoosted = when (boosted) {
+                AiWorkloadClass.GAMING -> (winner == AiWorkloadClass.GAMING) ||
+                    (features.isGameCategory && features.gpuBusyPct >= 18f)
+                AiWorkloadClass.HEAVY_COMPUTE -> (winner == AiWorkloadClass.HEAVY_COMPUTE) ||
+                    (features.isDevComputeApp && (features.bigLoadPct >= 45f || features.littleLoadPct >= 55f))
+                AiWorkloadClass.MEDIA -> (winner == AiWorkloadClass.MEDIA) ||
+                    (features.isMediaApp && !features.isGameCategory && features.bigLoadPct < 55f)
+                AiWorkloadClass.THERMAL_GUARD -> (winner == AiWorkloadClass.THERMAL_GUARD) ||
+                    features.fastChargeGuardActive ||
+                    features.socTempC >= (config.thermalTempTriggerC - 3.5f)
+                AiWorkloadClass.IDLE_BATTERY -> (winner == AiWorkloadClass.IDLE_BATTERY) ||
+                    (!features.isCharging && features.batteryPct in 1..(config.lowBatteryThresholdPct + 3))
+                AiWorkloadClass.DAILY_SMOOTH -> true
+            }
             if (!stillInBoosted) {
                 if (exitIdleSinceMs == 0L) {
                     exitIdleSinceMs = nowMs
@@ -117,16 +141,32 @@ class AiDecisionEngine {
             }
         }
 
-        // Actionable classes: GAMING, HEAVY_COMPUTE, THERMAL_GUARD, IDLE_BATTERY (when low bat)
+        // 2. If a manual Per-App Profile rule owns this foreground app, let it run unless THERMAL_GUARD intervenes
+        if (perAppRuleActive && winner != AiWorkloadClass.THERMAL_GUARD && !hasKernelOverride) {
+            candidateClass = null
+            candidateSinceMs = 0L
+            return result to AiActionDirective.None
+        }
+
+        val nightQuiet = config.nightQuietWindow.isActiveAt(hour24)
+
+        // 3. Actionable classes: GAMING, HEAVY_COMPUTE, MEDIA, THERMAL_GUARD, IDLE_BATTERY
         val isActionable = when (winner) {
             AiWorkloadClass.GAMING -> true
             AiWorkloadClass.HEAVY_COMPUTE -> true
+            AiWorkloadClass.MEDIA -> config.mediaPackEnabled &&
+                (config.mediaProfileId != currentActiveProfileId || config.mediaDcDimming || hasKernelOverride)
             AiWorkloadClass.THERMAL_GUARD -> config.thermalGuardEnabled &&
-                (features.socTempC >= config.thermalTempTriggerC ||
+                (hasKernelOverride ||
+                    features.fastChargeGuardActive ||
+                    features.socTempC >= config.thermalTempTriggerC ||
                     features.tempSlopeCPerMin >= config.thermalSlopeTriggerCPerMin)
-            AiWorkloadClass.IDLE_BATTERY -> config.lowBatteryGuardEnabled &&
-                !features.isCharging && features.batteryPct in 1..config.lowBatteryThresholdPct
-            else -> false
+            AiWorkloadClass.IDLE_BATTERY -> hasKernelOverride ||
+                (config.lowBatteryGuardEnabled &&
+                    !features.isCharging && features.batteryPct in 1..config.lowBatteryThresholdPct) ||
+                (nightQuiet && config.nightWakelockBoost && !features.isGameCategory &&
+                    features.gpuBusyPct < 15f && features.bigLoadPct < 20f)
+            AiWorkloadClass.DAILY_SMOOTH -> false
         }
 
         if (!isActionable || confPct < config.confidenceThresholdPct || winner == activeBoostedClass) {
@@ -137,34 +177,36 @@ class AiDecisionEngine {
             return result to AiActionDirective.None
         }
 
-        // Entry Hold debounce (Thermal Guard escalates faster: 2s max)
-        if (winner != candidateClass) {
-            candidateClass = winner
-            candidateSinceMs = nowMs
-            return result to AiActionDirective.None
+        // 4. Entry Hold debounce (Thermal Guard escalates faster: 2s max; Kernel Override immediate)
+        if (!hasKernelOverride) {
+            if (winner != candidateClass) {
+                candidateClass = winner
+                candidateSinceMs = nowMs
+                return result to AiActionDirective.None
+            }
+            val reqHoldMs = if (winner == AiWorkloadClass.THERMAL_GUARD) {
+                minOf(config.entryHoldSeconds, 2) * 1000L
+            } else {
+                config.entryHoldSeconds * 1000L
+            }
+            if (nowMs - candidateSinceMs < reqHoldMs) {
+                return result to AiActionDirective.None
+            }
         }
-        val reqHoldMs = if (winner == AiWorkloadClass.THERMAL_GUARD) {
-            minOf(config.entryHoldSeconds, 2) * 1000L
-        } else {
-            config.entryHoldSeconds * 1000L
-        }
-        if (nowMs - candidateSinceMs < reqHoldMs) {
+
+        // 5. Respect app-level IGNORE policy (except critical Thermal Guard & manual kernel override)
+        if (appMemory?.policy == AiAppPolicy.IGNORE && winner != AiWorkloadClass.THERMAL_GUARD && !hasKernelOverride) {
             return result to AiActionDirective.None
         }
 
-        // Respect app-level IGNORE policy (except critical Thermal Guard)
-        if (appMemory?.policy == AiAppPolicy.IGNORE && winner != AiWorkloadClass.THERMAL_GUARD) {
-            return result to AiActionDirective.None
-        }
-
-        // Decide Silent Auto vs Interactive Prompt
-        val nightQuiet = config.nightQuietWindow.isActiveAt(hour24)
+        // 6. Decide Silent Auto vs Interactive Prompt
         val forceSilentAuto = when (config.operatingMode) {
             AiOperatingMode.AUTONOMOUS -> true
-            AiOperatingMode.HYBRID -> (appMemory?.policy == AiAppPolicy.AUTO) ||
+            AiOperatingMode.HYBRID -> hasKernelOverride ||
+                (appMemory?.policy == AiAppPolicy.AUTO) ||
                 (winner == AiWorkloadClass.THERMAL_GUARD) ||
                 (winner == AiWorkloadClass.IDLE_BATTERY && nightQuiet)
-            AiOperatingMode.ADVISORY -> false
+            AiOperatingMode.ADVISORY -> hasKernelOverride
             AiOperatingMode.SHADOW -> return result to AiActionDirective.None
         }
 
@@ -175,15 +217,22 @@ class AiDecisionEngine {
             activeBoostedClass = winner
             exitIdleSinceMs = 0L
             candidateClass = null
-            return result.copy(currentlyBoostedClass = winner) to AiActionDirective.ApplySilent(
+            val reason = when {
+                hasKernelOverride -> "Kernel Override"
+                features.fastChargeGuardActive && winner == AiWorkloadClass.THERMAL_GUARD -> "FastCharge Thermal Guard"
+                appMemory?.policy == AiAppPolicy.AUTO -> "Whitelisted Auto App"
+                winner == AiWorkloadClass.IDLE_BATTERY && nightQuiet -> "Night Quiet Saver"
+                else -> config.operatingMode.titleEn
+            }
+            return result.copy(currentlyBoostedClass = winner, decisionReason = reason) to AiActionDirective.ApplySilent(
                 targetClass = winner,
                 confidencePct = confPct,
                 features = features,
-                reason = if (appMemory?.policy == AiAppPolicy.AUTO) "Whitelisted Auto App" else config.operatingMode.titleEn
+                reason = reason
             )
         }
 
-        // Prompt mode — suppress prompts during Night Quiet Window (except thermal emergency)
+        // 7. Prompt mode — suppress prompts during Night Quiet Window (except thermal emergency)
         if (nightQuiet && winner != AiWorkloadClass.THERMAL_GUARD) {
             return result to AiActionDirective.None
         }
@@ -210,6 +259,22 @@ class AiDecisionEngine {
         }
         activeBoostedClass = targetClass
         exitIdleSinceMs = 0L
+        candidateClass = null
+    }
+
+    fun requestManualRestore(): Pair<String, AiWorkloadClass>? {
+        val exited = activeBoostedClass ?: return null
+        val baseline = savedBaselineProfileId
+        activeBoostedClass = null
+        exitIdleSinceMs = 0L
+        candidateClass = null
+        candidateSinceMs = 0L
+        return baseline to exited
+    }
+
+    fun syncExternalBaselineProfile(profileId: String) {
+        if (profileId.isBlank()) return
+        savedBaselineProfileId = profileId
     }
 
     fun clearCooldowns() {
@@ -236,6 +301,9 @@ class AiDecisionEngine {
             val newComputeBias = if (workload == AiWorkloadClass.HEAVY_COMPUTE) {
                 (base.computeBias + delta).coerceIn(-2.0f, 2.0f)
             } else base.computeBias
+            val newMediaBias = if (workload == AiWorkloadClass.MEDIA) {
+                (base.mediaBias + delta).coerceIn(-2.0f, 2.0f)
+            } else base.mediaBias
             val nextPolicy = when {
                 alwaysAuto -> AiAppPolicy.AUTO
                 !accepted && base.dismissCount + 1 >= 3 -> AiAppPolicy.IGNORE
@@ -246,6 +314,7 @@ class AiDecisionEngine {
                 policy = nextPolicy,
                 gamingBias = newGameBias,
                 computeBias = newComputeBias,
+                mediaBias = newMediaBias,
                 acceptCount = base.acceptCount + if (accepted) 1 else 0,
                 dismissCount = base.dismissCount + if (!accepted) 1 else 0,
                 lastSeenMs = System.currentTimeMillis()

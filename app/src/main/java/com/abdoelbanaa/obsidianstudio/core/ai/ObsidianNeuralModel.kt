@@ -162,6 +162,43 @@ object ObsidianNeuralModel {
         if (appMemory != null) {
             logits[AiWorkloadClass.GAMING.kernelId] += appMemory.gamingBias.coerceIn(-2.5f, 2.5f)
             logits[AiWorkloadClass.HEAVY_COMPUTE.kernelId] += appMemory.computeBias.coerceIn(-2.5f, 2.5f)
+            logits[AiWorkloadClass.MEDIA.kernelId] += appMemory.mediaBias.coerceIn(-2.5f, 2.5f)
+        }
+
+        // Apply Obsidian AI v2.0 cross-subsystem hardware & app-category priors
+        if (features.isDevComputeApp && !features.isGameCategory && features.gpuBusyPct < 45f) {
+            logits[AiWorkloadClass.HEAVY_COMPUTE.kernelId] += 1.6f
+        }
+        if (features.isMediaApp && !features.isGameCategory && features.bigLoadPct < 58f && features.touchRatePerSec <= 6f) {
+            logits[AiWorkloadClass.GAMING.kernelId] -= 2.2f
+            val rivalMax = maxOf(
+                logits[AiWorkloadClass.DAILY_SMOOTH.kernelId],
+                logits[AiWorkloadClass.GAMING.kernelId],
+                logits[AiWorkloadClass.IDLE_BATTERY.kernelId]
+            )
+            logits[AiWorkloadClass.MEDIA.kernelId] = maxOf(
+                logits[AiWorkloadClass.MEDIA.kernelId] + 2.6f,
+                rivalMax + 1.8f
+            )
+        }
+        // Safety-priority thermal override: ensure genuine overheating or obsidian_chg SOFT_THERM/CRIT_STOP
+        // can ALWAYS rescue the device even against peak 3D gaming logits (strictly silent when cool).
+        val thermalOver = effTemp >= (thermalTempTriggerC + 2f) ||
+            (effTemp >= thermalTempTriggerC && features.tempSlopeCPerMin >= thermalSlopeTrigger)
+        val fastChargeThermalOver = features.fastChargeGuardActive && (features.socTempC >= 38f || features.batTempC >= 38f)
+        if (thermalOver || fastChargeThermalOver) {
+            val excess = (effTemp - thermalTempTriggerC).coerceAtLeast(0f)
+            val slopeExcess = (features.tempSlopeCPerMin - thermalSlopeTrigger).coerceAtLeast(0f)
+            val margin = if (thermalOver) {
+                1.8f + excess * 0.35f + slopeExcess * 0.45f
+            } else {
+                1.7f
+            }
+            val maxNonThermal = maxOf(logits[0], logits[1], logits[2], logits[3], logits[4])
+            logits[AiWorkloadClass.THERMAL_GUARD.kernelId] = maxOf(
+                logits[AiWorkloadClass.THERMAL_GUARD.kernelId] + margin,
+                maxNonThermal + margin
+            )
         }
 
         // Apply smart schedule bias
