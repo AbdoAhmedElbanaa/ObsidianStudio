@@ -119,6 +119,33 @@ object KernelPaths {
     const val PRINTK = "/proc/sys/kernel/printk"
     const val WAKEUP_SOURCES = "/sys/kernel/debug/wakeup_sources"
 
+    // Wakelock Blocker (Obsidian v2.0 / Boeffla-compatible misc device)
+    const val BOEFFLA_WL_DIR = "/sys/class/misc/boeffla_wakelock_blocker"
+    const val BOEFFLA_WL_LIST = "$BOEFFLA_WL_DIR/wakelock_blocker"
+    const val BOEFFLA_WL_DEFAULT = "$BOEFFLA_WL_DIR/wakelock_blocker_default"
+    const val BOEFFLA_WL_ENABLED = "$BOEFFLA_WL_DIR/enabled"
+    const val BOEFFLA_WL_SAFETY = "$BOEFFLA_WL_DIR/strict_safety"
+    const val BOEFFLA_WL_STATS = "$BOEFFLA_WL_DIR/stats"
+    const val BOEFFLA_WL_RESET_STATS = "$BOEFFLA_WL_DIR/reset_stats"
+    const val BOEFFLA_WL_FORCE_RELAX = "$BOEFFLA_WL_DIR/force_relax"
+    const val BOEFFLA_WL_DEBUG = "$BOEFFLA_WL_DIR/debug"
+    const val BOEFFLA_WL_VERSION = "$BOEFFLA_WL_DIR/version"
+
+    // Wakeup Stats, Reasons & Kernel Power Management
+    const val WAKEUP_CLASS_DIR = "/sys/class/wakeup"
+    const val WAKEUP_REASONS_DIR = "/sys/kernel/wakeup_reasons"
+    const val LAST_RESUME_REASON = "$WAKEUP_REASONS_DIR/last_resume_reason"
+    const val LAST_SUSPEND_TIME = "$WAKEUP_REASONS_DIR/last_suspend_time"
+    const val SYS_POWER_DIR = "/sys/power"
+    const val SYS_POWER_WAKE_LOCK = "$SYS_POWER_DIR/wake_lock"
+    const val SYS_POWER_WAKE_UNLOCK = "$SYS_POWER_DIR/wake_unlock"
+    const val SYS_POWER_MEM_SLEEP = "$SYS_POWER_DIR/mem_sleep"
+    const val SYS_POWER_PM_ASYNC = "$SYS_POWER_DIR/pm_async"
+    const val SYS_POWER_FREEZE_TIMEOUT = "$SYS_POWER_DIR/pm_freeze_timeout"
+    const val SYS_POWER_AUTOSLEEP = "$SYS_POWER_DIR/autosleep"
+    const val SYS_POWER_WAKEUP_COUNT = "$SYS_POWER_DIR/wakeup_count"
+    const val WQ_POWER_EFFICIENT = "/sys/module/workqueue/parameters/power_efficient"
+
     fun policyDir(policyId: Int) = "$CPUFREQ_ROOT/policy$policyId"
     fun policyGovDir(policyId: Int, governor: String) = "$CPUFREQ_ROOT/policy$policyId/$governor"
 }

@@ -115,7 +115,11 @@ data class HardwareSnapshot(
     val adrenoIdlerActive: Boolean = false,
     val lpmDeepSleepSupported: Boolean = false,
     val lpmDeepSleepEnabled: Boolean = false,
-    val chargingTruth: ChargingTruthTelemetry = ChargingTruthTelemetry()
+    val chargingTruth: ChargingTruthTelemetry = ChargingTruthTelemetry(),
+    val wakelockBlockerSupported: Boolean = false,
+    val wakelockBlockerEnabled: Boolean = false,
+    val wakelockBlockedRulesCount: Int = 0,
+    val wakelockTotalBlockedEvents: Long = 0L
 )
 
 @Serializable
@@ -657,12 +661,428 @@ data class TelemetrySample(
     val charging: Boolean
 )
 
+enum class WakelockCategory(val titleAr: String, val titleEn: String) {
+    WIFI("Wi-Fi", "Wi-Fi"),
+    CELLULAR_IPA("خلوي/IPA", "Cellular/IPA"),
+    BLUETOOTH("بلوتوث", "Bluetooth"),
+    TIMERS("مؤقتات", "Timers"),
+    POWER_CHARGING("شحن/طاقة", "Power/Charging"),
+    SENSORS("مستشعرات", "Sensors"),
+    USERSPACE("Userspace", "Userspace"),
+    SYSTEM("النظام", "System")
+}
+
+enum class WakelockRisk(val titleAr: String, val titleEn: String) {
+    SAFE("آمن للحجب", "Safe"),
+    MODERATE("متوسط", "Moderate"),
+    CAUTION("حذر", "Caution"),
+    CRITICAL("حرج — محمي", "Critical")
+}
+
+enum class WakelockBlockerBackend(val labelAr: String, val labelEn: String) {
+    OBSIDIAN_V2("Obsidian Blocker v2.0", "Obsidian Blocker v2.0"),
+    BOEFFLA_CLASSIC("Boeffla Blocker", "Boeffla Blocker"),
+    NONE("مراقبة فقط (حدّث الكيرنل)", "Monitor Only (Update Kernel)")
+}
+
 @Serializable
 data class WakelockEntry(
     val name: String,
     val activeCount: Long,
-    val totalTimeMs: Long
+    val totalTimeMs: Long,
+    val eventCount: Long = 0L,
+    val wakeupCount: Long = 0L,
+    val expireCount: Long = 0L,
+    val activeTimeMs: Long = 0L,
+    val maxTimeMs: Long = 0L,
+    val lastChangeMs: Long = 0L,
+    val preventSuspendTimeMs: Long = 0L,
+    val blocked: Boolean = false,
+    val blockedCount: Long = 0L,
+    val isUserspace: Boolean = false
+) {
+    val isActiveNow: Boolean get() = activeTimeMs > 0L
+}
+
+@Serializable
+data class WakeupReasonInfo(
+    val supported: Boolean = false,
+    val lastResumeReason: String = "",
+    val suspendOverheadSec: Double = 0.0,
+    val lastSleepDurationSec: Double = 0.0
 )
+
+@Serializable
+data class KernelPowerControlsState(
+    val lpmSupported: Boolean = false,
+    val lpmDeepSleepEnabled: Boolean = false,
+    val cpuidleStates: List<CpuIdleStateInfo> = emptyList(),
+    val wqPowerEfficientSupported: Boolean = false,
+    val wqPowerEfficient: Boolean = true,
+    val wqPowerEfficientWritable: Boolean = false,
+    val memSleepSupported: Boolean = false,
+    val memSleepActive: String = "",
+    val memSleepAvailable: List<String> = emptyList(),
+    val pmAsyncSupported: Boolean = false,
+    val pmAsyncEnabled: Boolean = true,
+    val pmFreezeTimeoutSupported: Boolean = false,
+    val pmFreezeTimeoutMs: Int = 20000,
+    val autosleepState: String = "",
+    val wakeupCount: Long = 0L,
+    val adrenoIdlerSupported: Boolean = false,
+    val adrenoIdlerActive: Boolean = false,
+    val gpuIdleTimerMs: Int = 48,
+    val vmStatInterval: Int = 30,
+    val vmDirtyWriteback: Int = 1500,
+    val printkLevel: String = ""
+)
+
+@Serializable
+data class DozePreset(
+    val id: String,
+    val nameAr: String,
+    val nameEn: String,
+    val descAr: String,
+    val descEn: String,
+    val constants: String
+) {
+    companion object {
+        val BUILT_IN: List<DozePreset> = listOf(
+            DozePreset(
+                id = "stock",
+                nameAr = "افتراضي النظام",
+                nameEn = "System Stock",
+                descAr = "إزالة التخصيص والعودة لتوقيتات أندرويد الأصلية",
+                descEn = "Clears custom device_idle_constants to restore stock AOSP Doze timings",
+                constants = ""
+            ),
+            DozePreset(
+                id = "quick_balanced",
+                nameAr = "سريع متوازن",
+                nameEn = "Quick Balanced",
+                descAr = "يدخل Doze بعد 5 دقائق خمول مع الحفاظ على وصول الإشعارات بسلاسة",
+                descEn = "Enters Deep Doze after 5m idle while keeping push notifications timely",
+                constants = "light_after_inactive_to=120000,inactive_to=300000,sensing_to=0,locating_to=0,location_accuracy=20.0,motion_inactive_to=60000,idle_after_inactive_to=300000,idle_pending_to=60000,max_idle_pending_to=120000,idle_to=1800000,max_idle_to=21600000"
+            ),
+            DozePreset(
+                id = "aggressive",
+                nameAr = "توفير قوي",
+                nameEn = "Aggressive Doze",
+                descAr = "يدخل السبات العميق خلال دقيقتين ويتجاهل حركة الجيب أثناء المشي",
+                descEn = "Enters Deep Doze within 2m and skips motion/location sensing overhead",
+                constants = "light_after_inactive_to=60000,inactive_to=120000,sensing_to=0,locating_to=0,motion_inactive_to=0,idle_after_inactive_to=120000,idle_pending_to=45000,max_idle_pending_to=90000,idle_to=3600000,max_idle_to=21600000"
+            ),
+            DozePreset(
+                id = "ultra_night",
+                nameAr = "ليلي فائق",
+                nameEn = "Ultra Night",
+                descAr = "سبات عميق فوري خلال 60 ثانية مع نوافذ صيانة متباعدة لأقل استنزاف ليلي",
+                descEn = "Rapid 60s Deep Doze entry with wide maintenance windows for overnight standby",
+                constants = "light_after_inactive_to=30000,inactive_to=60000,sensing_to=0,locating_to=0,motion_inactive_to=0,idle_after_inactive_to=60000,idle_pending_to=30000,max_idle_pending_to=60000,idle_to=7200000,max_idle_to=43200000"
+            )
+        )
+    }
+}
+
+@Serializable
+data class DozeState(
+    val supported: Boolean = false,
+    val deepEnabled: Boolean = true,
+    val lightEnabled: Boolean = true,
+    val deepState: String = "UNKNOWN",
+    val lightState: String = "UNKNOWN",
+    val deviceIdleConstants: String = "",
+    val whitelistedPackages: List<String> = emptyList()
+)
+
+@Serializable
+data class AndroidPartialWakelock(
+    val type: String,
+    val tag: String,
+    val packageName: String = "",
+    val uid: Int = -1,
+    val pid: Int = -1,
+    val durationText: String = ""
+)
+
+@Serializable
+data class AppAlarmWakeup(
+    val packageName: String,
+    val wakeups: Long,
+    val runningTimeText: String = ""
+)
+
+@Serializable
+data class AndroidPowerDozeState(
+    val loaded: Boolean = false,
+    val doze: DozeState = DozeState(),
+    val partialWakelocks: List<AndroidPartialWakelock> = emptyList(),
+    val topAlarms: List<AppAlarmWakeup> = emptyList(),
+    val refreshedAtMs: Long = 0L
+)
+
+@Serializable
+data class AppPowerRule(
+    val packageName: String,
+    val appLabel: String = "",
+    val isSystem: Boolean = false,
+    val wakeLockAllowed: Boolean = true,
+    val runInBgAllowed: Boolean = true,
+    val runAnyInBgAllowed: Boolean = true,
+    val standbyBucket: String = "active"
+) {
+    val isRestricted: Boolean
+        get() = !wakeLockAllowed || !runInBgAllowed || !runAnyInBgAllowed ||
+            standbyBucket == "rare" || standbyBucket == "restricted"
+}
+
+@Serializable
+data class WakelockBaselineCounter(
+    val activeCount: Long = 0L,
+    val eventCount: Long = 0L,
+    val wakeupCount: Long = 0L,
+    val expireCount: Long = 0L,
+    val totalTimeMs: Long = 0L,
+    val preventSuspendTimeMs: Long = 0L,
+    val blockedCount: Long = 0L
+)
+
+@Serializable
+data class WakelockBaselineSnapshot(
+    val capturedAtMs: Long,
+    val uptimeMs: Long,
+    val deepSleepMs: Long,
+    val batteryPct: Int,
+    val totalBlockedEvents: Long = 0L,
+    val capturedWhileCharging: Boolean = false,
+    val entries: Map<String, WakelockBaselineCounter> = emptyMap()
+)
+
+@Serializable
+data class WakelockStudioState(
+    val loaded: Boolean = false,
+    val backend: WakelockBlockerBackend = WakelockBlockerBackend.NONE,
+    val blockerVersion: String = "",
+    val blockerEnabled: Boolean = true,
+    val strictSafety: Boolean = true,
+    val debugLogging: Boolean = false,
+    val customRules: List<String> = emptyList(),
+    val defaultRules: List<String> = emptyList(),
+    val activeRulesCount: Int = 0,
+    val rejectedCriticalCount: Int = 0,
+    val totalBlockedEvents: Long = 0L,
+    val entries: List<WakelockEntry> = emptyList(),
+    val activeUserspaceLocks: List<String> = emptyList(),
+    val wakeupReason: WakeupReasonInfo = WakeupReasonInfo(),
+    val powerControls: KernelPowerControlsState = KernelPowerControlsState(),
+    val dataSource: String = "",
+    val refreshedAtMs: Long = 0L
+)
+
+@Serializable
+data class WakelockPowerConfig(
+    val hasCustomSaved: Boolean = false,
+    val savedAtMs: Long = 0L,
+    val applyOnBoot: Boolean = false,
+    val autoReapplyOnDrift: Boolean = true,
+    val activePresetId: String = "stock_zero_block",
+    val blockerEnabled: Boolean = false,
+    val strictSafety: Boolean = true,
+    val blockedWakelocks: List<String> = emptyList(),
+    val lpmDeepSleepEnabled: Boolean = true,
+    val wqPowerEfficient: Boolean = true,
+    val memSleepMode: String = "",
+    val pmAsyncEnabled: Boolean = true,
+    val pmFreezeTimeoutMs: Int = 20000,
+    val gpuIdleTimerMs: Int = 48,
+    val adrenoIdlerActive: Boolean = true,
+    val vmStatInterval: Int = 30,
+    val vmDirtyWriteback: Int = 1500,
+    val dozePresetId: String = "stock",
+    val customDozeConstants: String = "",
+    val appPowerRules: Map<String, AppPowerRule> = emptyMap()
+)
+
+@Serializable
+data class WakelockPowerPreset(
+    val id: String,
+    val nameAr: String,
+    val nameEn: String,
+    val descAr: String,
+    val descEn: String,
+    val isBuiltIn: Boolean = false,
+    val blockerEnabled: Boolean = false,
+    val strictSafety: Boolean = true,
+    val blockedWakelocks: List<String> = emptyList(),
+    val lpmDeepSleepEnabled: Boolean = true,
+    val wqPowerEfficient: Boolean = true,
+    val pmAsyncEnabled: Boolean = true,
+    val pmFreezeTimeoutMs: Int = 20000,
+    val gpuIdleTimerMs: Int = 48,
+    val adrenoIdlerActive: Boolean = true,
+    val vmStatInterval: Int = 30,
+    val vmDirtyWriteback: Int = 1500,
+    val dozePresetId: String = "stock",
+    val customDozeConstants: String = ""
+) {
+    companion object {
+        /**
+         * Curated SM6250 / miatoll presets — 100% compatible with Obsidian FastChargePro
+         * (`obsidian_chg`). Zero charging/JEITA/PD/display/input wakeup sources are ever blocked.
+         */
+        val BUILT_IN: List<WakelockPowerPreset> = listOf(
+            WakelockPowerPreset(
+                id = "stock_zero_block",
+                nameAr = "افتراضي — بدون حجب",
+                nameEn = "Stock (Zero Block)",
+                descAr = "إيقاف حجب الـ Wakelocks مع إبقاء LPM C3/C4 وWorkqueue الموفّر وDoze النظام الأصلي",
+                descEn = "Disables wakelock blocking while keeping LPM C3/C4, power-efficient workqueues & stock Doze",
+                isBuiltIn = true,
+                blockerEnabled = false,
+                strictSafety = true,
+                blockedWakelocks = emptyList(),
+                lpmDeepSleepEnabled = true,
+                wqPowerEfficient = true,
+                pmAsyncEnabled = true,
+                pmFreezeTimeoutMs = 20000,
+                gpuIdleTimerMs = 48,
+                adrenoIdlerActive = true,
+                vmStatInterval = 30,
+                vmDirtyWriteback = 1500,
+                dozePresetId = "stock"
+            ),
+            WakelockPowerPreset(
+                id = "batterypro_safe",
+                nameAr = "BatteryPro آمن (موصى به)",
+                nameEn = "BatteryPro Safe",
+                descAr = "يحجب 8 مصادر ضوضاء آمنة فقط (Wi-Fi WoW/Scan + NETLINK + BT HAL) — صفر تأخير إشعارات وحماية كاملة لـ FastChargePro",
+                descEn = "Blocks 8 proven safe standby noise locks (Wi-Fi WoW/scan, NETLINK, BT HAL) — zero notification delay & full FastChargePro safety",
+                isBuiltIn = true,
+                blockerEnabled = true,
+                strictSafety = true,
+                blockedWakelocks = listOf(
+                    "qcom_rx_wakelock",
+                    "wlan_extscan_wl",
+                    "wlan_pno_wl",
+                    "wlan_wow_wl",
+                    "pmo_wow_wl",
+                    "wlan_ipa",
+                    "NETLINK",
+                    "hal_bluetooth_lock"
+                ),
+                lpmDeepSleepEnabled = true,
+                wqPowerEfficient = true,
+                pmAsyncEnabled = true,
+                pmFreezeTimeoutMs = 10000,
+                gpuIdleTimerMs = 48,
+                adrenoIdlerActive = true,
+                vmStatInterval = 30,
+                vmDirtyWriteback = 1500,
+                dozePresetId = "quick_balanced",
+                customDozeConstants = DozePreset.BUILT_IN[1].constants
+            ),
+            WakelockPowerPreset(
+                id = "standby_pro",
+                nameAr = "سكون عميق احترافي",
+                nameEn = "Standby Pro",
+                descAr = "يضيف حجب IPA_WS وWi-Fi RX/Ctrl وnetmgr وtimerfd وbluesleep مع Doze سريع — بدون أي مساس بـ qcom-step-chg أو الشحن",
+                descEn = "Adds IPA_WS, Wi-Fi RX/Ctrl, netmgr_wl, timerfd & bluesleep + Quick Doze — charging & JEITA stay 100% untouched",
+                isBuiltIn = true,
+                blockerEnabled = true,
+                strictSafety = true,
+                blockedWakelocks = listOf(
+                    "qcom_rx_wakelock",
+                    "wlan_extscan_wl",
+                    "wlan_pno_wl",
+                    "wlan_wow_wl",
+                    "pmo_wow_wl",
+                    "wlan_ipa",
+                    "wlan_rx_wake",
+                    "wlan_ctrl_wake",
+                    "wlan_wake",
+                    "NETLINK",
+                    "IPA_WS",
+                    "netmgr_wl",
+                    "hal_bluetooth_lock",
+                    "bluesleep",
+                    "timerfd"
+                ),
+                lpmDeepSleepEnabled = true,
+                wqPowerEfficient = true,
+                pmAsyncEnabled = true,
+                pmFreezeTimeoutMs = 10000,
+                gpuIdleTimerMs = 40,
+                adrenoIdlerActive = true,
+                vmStatInterval = 30,
+                vmDirtyWriteback = 1500,
+                dozePresetId = "quick_balanced",
+                customDozeConstants = DozePreset.BUILT_IN[1].constants
+            ),
+            WakelockPowerPreset(
+                id = "ultra_deep_sleep",
+                nameAr = "أقصى توفير ليلي",
+                nameEn = "Ultra Deep Sleep",
+                descAr = "أوسع قائمة حجب آمنة (19 قاعدة) + Doze ليلي (60s) + تجميع VM (20s) + Adreno Idler سريع — مع بقاء FastChargePro محمياً",
+                descEn = "Maximum safe standby blocklist (19 rules) + 60s Ultra Night Doze + 20s VM batching + 32ms GPU idle — FastChargePro fully protected",
+                isBuiltIn = true,
+                blockerEnabled = true,
+                strictSafety = true,
+                blockedWakelocks = listOf(
+                    "qcom_rx_wakelock",
+                    "wlan_extscan_wl",
+                    "wlan_pno_wl",
+                    "wlan_wow_wl",
+                    "pmo_wow_wl",
+                    "wlan_ipa",
+                    "wlan_tdls",
+                    "wlan_rx_wake",
+                    "wlan_ctrl_wake",
+                    "wlan_wake",
+                    "NETLINK",
+                    "netlink",
+                    "IPA_WS",
+                    "IPA_RM12",
+                    "netmgr_wl",
+                    "DIAG_WS",
+                    "hal_bluetooth_lock",
+                    "bluesleep",
+                    "bluedroid_timer",
+                    "timerfd"
+                ),
+                lpmDeepSleepEnabled = true,
+                wqPowerEfficient = true,
+                pmAsyncEnabled = true,
+                pmFreezeTimeoutMs = 5000,
+                gpuIdleTimerMs = 32,
+                adrenoIdlerActive = true,
+                vmStatInterval = 30,
+                vmDirtyWriteback = 2000,
+                dozePresetId = "ultra_night",
+                customDozeConstants = DozePreset.BUILT_IN[3].constants
+            ),
+            WakelockPowerPreset(
+                id = "gaming_low_latency",
+                nameAr = "ألعاب واستجابة فورية",
+                nameEn = "Gaming Low-Latency",
+                descAr = "إيقاف حجب الـ Wakelocks لمنع أي تأخير في Wi-Fi/BT/يد التحكم مع تعطيل Adreno Idler وGPU 80ms",
+                descEn = "Pauses wakelock blocking for zero Wi-Fi/BT/controller latency, disables Adreno Idler & sets 80ms GPU idle",
+                isBuiltIn = true,
+                blockerEnabled = false,
+                strictSafety = true,
+                blockedWakelocks = emptyList(),
+                lpmDeepSleepEnabled = true,
+                wqPowerEfficient = false,
+                pmAsyncEnabled = true,
+                pmFreezeTimeoutMs = 20000,
+                gpuIdleTimerMs = 80,
+                adrenoIdlerActive = false,
+                vmStatInterval = 10,
+                vmDirtyWriteback = 500,
+                dozePresetId = "stock"
+            )
+        )
+    }
+}
 
 @Serializable
 data class BatteryAnalyticsSummary(
