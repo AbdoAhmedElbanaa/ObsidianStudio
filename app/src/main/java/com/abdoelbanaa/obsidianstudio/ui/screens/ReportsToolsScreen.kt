@@ -214,7 +214,7 @@ fun ReportsToolsScreen(vm: ObsidianViewModel) {
                 )
                 ChipSelectorRow(
                     title = t("سرعة تحديث لوحة القيادة", "Dashboard Refresh Interval"),
-                    options = listOf("500", "1000", "2000", "5000"),
+                    options = listOf("500", "1000", "1500", "2000", "5000"),
                     selected = settings.pollIntervalMs.toString(),
                     labelTransform = { "${it} ms" },
                     onSelect = { ms ->

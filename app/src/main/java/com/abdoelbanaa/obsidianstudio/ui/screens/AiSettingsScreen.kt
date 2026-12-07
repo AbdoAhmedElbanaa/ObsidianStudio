@@ -135,7 +135,7 @@ fun AiSettingsScreen(
                     )
                     SliderSettingRow(
                         title = t("سرعة فحص نواة الكيرنل (ms)", "Kernel AI Sample Interval (ms)"),
-                        subtitle = "/sys/kernel/obsidian_ai/sample_interval_ms",
+                        subtitle = "/sys/kernel/obsidian_ai/sample_interval_ms · ${t("افتراضي BatteryPro: 1000ms", "BatteryPro default: 1000ms")}",
                         value = cfg.kernelSampleIntervalMs.toFloat(),
                         valueRange = 250f..3000f,
                         valueLabel = "${cfg.kernelSampleIntervalMs} ms",
@@ -220,9 +220,12 @@ fun AiSettingsScreen(
                     ToggleSettingRow(t("ضغط ZRAM تلقائياً عند المهام الثقيلة", "Auto Compact ZRAM on Heavy Compute"), "", cfg.computeZramCompact, { on ->
                         vm.updateAiConfig { it.copy(computeZramCompact = on) }
                     })
-                    ToggleSettingRow(t("تأكيد تفعيل MGLRU أثناء البناء والبرمجة", "Ensure MGLRU Active During Builds"), "", cfg.computeEnsureMglru, { on ->
-                        vm.updateAiConfig { it.copy(computeEnsureMglru = on) }
-                    })
+                    ToggleSettingRow(
+                        t("تفعيل MGLRU أثناء البناء (اختياري)", "Enable MGLRU During Builds (Optional)"),
+                        t("معطّل افتراضياً في BatteryPro لتفادي تقطيع استرداد الذاكرة", "Off by default in BatteryPro for stall-free reclaim"),
+                        cfg.computeEnsureMglru,
+                        { on -> vm.updateAiConfig { it.copy(computeEnsureMglru = on) } }
+                    )
 
                     HorizontalDivider(Modifier.padding(vertical = 6.dp))
 

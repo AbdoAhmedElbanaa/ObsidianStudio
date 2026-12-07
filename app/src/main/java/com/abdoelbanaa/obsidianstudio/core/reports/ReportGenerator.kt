@@ -103,6 +103,7 @@ class ReportGenerator(
         appendLine("- **Kernel:** `${i.kernelBanner.ifBlank { s.kernelVersion }}`")
         appendLine("- **UTS Release:** `${i.utsRelease}`")
         appendLine("- **Root / KazeSU:** ${if (s.rootGranted) "Granted" else "No Root"} (${i.suVersion.ifBlank { "N/A" }}) | **SuSFS:** ${i.susfsVersion.ifBlank { "N/A" }} | **NoMount:** ${i.nomountDetected}")
+        appendLine("- **BatteryPro V2 Features:** EAS=`${i.easActive}` | LPM C3/C4=`${i.lpmDeepSleepActive}` | Adreno Idler=`${i.adrenoIdlerActive}` | ARMv8.2 LSE=`${i.lseAtomicsActive}` | CRC32 CE=`${i.crc32CeActive}` | rq_stats OFF=`${i.rqStatsDisabled}` | I/O=`${i.defaultIoScheduler.ifBlank { "N/A" }}`")
         appendLine()
         appendLine("## 1. CPU & Governors")
         appendLine("- **LITTLE (policy0):** `${s.littleGov}` @ ${s.littleCurKhz / 1000} / ${s.littleMaxKhz / 1000} MHz")

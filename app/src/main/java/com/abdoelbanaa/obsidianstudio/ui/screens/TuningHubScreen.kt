@@ -77,25 +77,25 @@ private fun TuningHubOverview(
 
     val vibPct = KernelParsers.ulevelToPercent(vibCfg.ulevel)
 
-    val cards = remember(snap.littleGov, snap.bigGov, snap.gpuGov, snap.zramAlgo, snap.hottestTempC, vibCfg.hasCustomSaved, vibPct, vibCfg.applyOnBoot) {
+    val cards = remember(snap.littleGov, snap.bigGov, snap.gpuGov, snap.adrenoIdlerActive, snap.lpmDeepSleepEnabled, snap.zramAlgo, snap.hottestTempC, vibCfg.hasCustomSaved, vibPct, vibCfg.applyOnBoot) {
         listOf(
             TuningHubCard(
                 section = TuningSection.CPU_GOVERNORS,
                 titleAr = "المعالج والـ 14 Governor والمجدول",
                 titleEn = "CPU, 14 Governors & Scheduler",
-                descAr = "LITTLE: ${snap.littleGov} · BIG: ${snap.bigGov} · تحكم كامل بكل Parameters وBoost وIdle وSchedTune وUCLAMP",
-                descEn = "LITTLE: ${snap.littleGov} · BIG: ${snap.bigGov} · Full per-governor params, Boost, Idle, SchedTune & UCLAMP",
-                keywords = "cpu governor gaming devkit schedhorizon pixutil schedsave elementalx alucard schedutil interactive ondemand boost idle uclamp stune freq معالج تردد",
+                descAr = "LITTLE: ${snap.littleGov} · BIG: ${snap.bigGov} · EAS وLPM C3/C4 وكل Parameters وSchedTune وUCLAMP",
+                descEn = "LITTLE: ${snap.littleGov} · BIG: ${snap.bigGov} · EAS, LPM C3/C4 deep sleep, governor params, SchedTune & UCLAMP",
+                keywords = "cpu governor gaming devkit schedhorizon pixutil schedsave elementalx alucard schedutil interactive ondemand boost idle lpm eas c3 c4 uclamp stune freq معالج تردد سكون",
                 icon = ObsidianIcons.Cpu,
                 accent = ObsidianPalette.Amethyst
             ),
             TuningHubCard(
                 section = TuningSection.GPU_DEVFREQ,
-                titleAr = "المعالج الرسومي Adreno 618 وDevfreq",
-                titleEn = "GPU Adreno 618 & Devfreq Buses",
-                descAr = "${snap.gpuFreqMhz} MHz · ${snap.gpuGov} · مستويات الطاقة، الثبات للألعاب، ونواقل الذاكرة DDR/LLCC",
-                descEn = "${snap.gpuFreqMhz} MHz · ${snap.gpuGov} · Power levels, gaming locks & DDR/LLCC bus governors",
-                keywords = "gpu adreno kgsl devfreq pwrlevel throttling bus ddr llcc رسومي جرافيك",
+                titleAr = "المعالج الرسومي Adreno 618 وAdreno Idler",
+                titleEn = "GPU Adreno 618, Idler & Devfreq",
+                descAr = "${snap.gpuFreqMhz} MHz · ${snap.gpuGov}${if (snap.adrenoIdlerActive) " · Adreno Idler ON" else ""} · مستويات الطاقة ونواقل DDR/LLCC",
+                descEn = "${snap.gpuFreqMhz} MHz · ${snap.gpuGov}${if (snap.adrenoIdlerActive) " · Adreno Idler ON" else ""} · Adreno Idler, power levels & DDR/LLCC buses",
+                keywords = "gpu adreno idler kgsl devfreq pwrlevel throttling bus ddr llcc رسومي جرافيك بطارية",
                 icon = ObsidianIcons.Gpu,
                 accent = ObsidianPalette.Coral
             ),
@@ -141,9 +141,9 @@ private fun TuningHubOverview(
                 section = TuningSection.STORAGE_NETWORK,
                 titleAr = "التخزين والـ I/O وF2FS والشبكة TCP",
                 titleEn = "Storage I/O, F2FS & TCP Network",
-                descAr = "مجدول الإدخال/الإخراج CFQ/Noop وRead-Ahead وFSTRIM + خوارزمية TCP BBR/Westwood/Cubic وBPF وWireGuard",
-                descEn = "Block schedulers, read_ahead_kb, F2FS GC, FSTRIM + TCP BBR/Cubic/Westwood, qdisc, BPF & WireGuard",
-                keywords = "storage io scheduler cfq noop f2fs fstrim network tcp bbr cubic westwood wireguard bpf تخزين شبكة نت",
+                descAr = "مجدول الإدخال/الإخراج Deadline/CFQ/Noop وRead-Ahead وFSTRIM + خوارزمية TCP BBR/Westwood/Cubic وBPF وWireGuard",
+                descEn = "Block schedulers (Deadline/CFQ/Noop), read_ahead_kb, F2FS GC, FSTRIM + TCP BBR/Cubic/Westwood, qdisc, BPF & WireGuard",
+                keywords = "storage io scheduler deadline cfq noop f2fs fstrim network tcp bbr cubic westwood wireguard bpf تخزين شبكة نت",
                 icon = ObsidianIcons.Storage,
                 accent = ObsidianPalette.Amber
             ),

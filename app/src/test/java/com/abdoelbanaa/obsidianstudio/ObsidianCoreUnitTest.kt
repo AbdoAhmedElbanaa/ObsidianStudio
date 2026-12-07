@@ -241,4 +241,35 @@ class ObsidianCoreUnitTest {
         )
         assertEquals(dispCfg, json.decodeFromString<DisplayConfig>(json.encodeToString(dispCfg)))
     }
+
+    @Test
+    fun batteryProV2_parsersPathsAndIdleStatesWorkCorrectly() {
+        // Kernel module_param bool parsing (Y/N/1/0)
+        assertTrue(KernelParsers.parseKernelBool("Y", false))
+        assertTrue(KernelParsers.parseKernelBool("1", false))
+        assertFalse(KernelParsers.parseKernelBool("N", true))
+        assertFalse(KernelParsers.parseKernelBool("0", true))
+        assertTrue(KernelParsers.parseKernelBool("", true))
+
+        // CPU0 cpuidle C-state parsing
+        val states = KernelParsers.parseCpuIdleStates(
+            listOf(
+                "2|c3|Standalone Power Collapse|4500|120000000",
+                "0|wfi|Clock Gating|90000|8000000",
+                "1|c2|Retention|1200|15000000"
+            )
+        )
+        assertEquals(3, states.size)
+        assertEquals(0, states[0].index)
+        assertEquals("c3", states[2].name)
+        assertEquals(4500L, states[2].usageCount)
+        assertEquals(120000000L, states[2].timeUs)
+
+        // Verify BatteryPro V2 sysfs paths
+        assertEquals("/sys/module/lpm_levels/parameters/sleep_disabled", KernelPaths.LPM_SLEEP_DISABLED)
+        assertEquals("/sys/module/adreno_idler/parameters/adreno_idler_active", KernelPaths.ADRENO_IDLER_ACTIVE)
+        assertEquals("/proc/sys/vm/stat_interval", KernelPaths.VM_STAT_INTERVAL)
+        assertEquals("/proc/sys/vm/dirty_writeback_centisecs", KernelPaths.VM_DIRTY_WRITEBACK)
+        assertEquals("/sys/block/sda/queue/scheduler", KernelPaths.SDA_SCHEDULER)
+    }
 }

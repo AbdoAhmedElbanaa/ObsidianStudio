@@ -324,14 +324,19 @@ fun CpuTuningScreen(
                 }
             }
 
-            // 5. Per-Core Online Control + CPU Idle
+            // 5. Per-Core Online Control + CPU Idle + QTI LPM Deep Sleep (C3/C4)
             item {
                 ObsidianCard {
                     SectionHeader(
-                        title = t("حالة الأنوية وCPU Idle", "Per-Core Control & CPU Idle"),
-                        subtitle = t("تشغيل/إيقاف الأنوية الفردية وحاكم السكون (TEO / Menu)", "Core hotplug and idle governor selection"),
+                        title = t("حالة الأنوية والسكون العميق (LPM C3/C4)", "Per-Core Control & LPM Deep Sleep"),
+                        subtitle = t("تشغيل/إيقاف الأنوية وحاكم السكون وحالات C3/C4 وجدولة EAS", "Core hotplug, idle governor, QTI LPM C3/C4 & EAS status"),
                         icon = ObsidianIcons.Leaf,
-                        accent = ObsidianPalette.Emerald
+                        accent = ObsidianPalette.Emerald,
+                        trailing = {
+                            if (cpu.schedEnergyAware) {
+                                StatusPill("EAS", ObsidianPalette.Emerald)
+                            }
+                        }
                     )
                     Spacer(Modifier.height(8.dp))
                     Row(
@@ -349,8 +354,21 @@ fun CpuTuningScreen(
                             )
                         }
                     }
+                    if (cpu.lpmSleepSupported) {
+                        Spacer(Modifier.height(8.dp))
+                        ToggleSettingRow(
+                            title = t("تفعيل السكون العميق للمعالج (QTI LPM C3/C4)", "Enable QTI LPM Deep Sleep (C3/C4)"),
+                            subtitle = if (cpu.lpmDeepSleepEnabled) {
+                                t("مفعّل (sleep_disabled=N) — يسمح بدخول الأنوية والكلاستر في السكون العميق لتوفير البطارية", "Active (sleep_disabled=N) — allows C3/C4 rail collapse & cluster deep sleep")
+                            } else {
+                                t("معطّل (sleep_disabled=Y) — تحذير: سيستهلك بطارية أعلى بشكل ملحوظ!", "Disabled (sleep_disabled=Y) — warning: high standby & active battery drain!")
+                            },
+                            checked = cpu.lpmDeepSleepEnabled,
+                            onCheckedChange = { vm.setLpmDeepSleepEnabled(it) }
+                        )
+                    }
                     if (cpu.availableCpuidleGovs.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         ChipSelectorRow(
                             title = t("حاكم السكون (CPU Idle Governor)", "CPU Idle Governor"),
                             options = cpu.availableCpuidleGovs,
@@ -360,8 +378,48 @@ fun CpuTuningScreen(
                             }
                         )
                     } else if (cpu.cpuidleGov.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         StatusPill("CPUIdle: ${cpu.cpuidleGov} (QTI LPM)", ObsidianPalette.Cyan)
+                    }
+                    if (cpu.cpuidleStates.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = t("إحصاءات حالات السكون (CPU0 C-States)", "CPU0 Idle State Residency (C-States)"),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        val totalIdleUs = cpu.cpuidleStates.sumOf { it.timeUs }.coerceAtLeast(1L)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (st in cpu.cpuidleStates) {
+                                val pct = ((st.timeUs.toFloat() / totalIdleUs.toFloat()) * 100f).coerceIn(0f, 100f)
+                                val sec = st.timeUs / 1_000_000L
+                                val isDeep = st.index >= 2 || st.name.contains("pc", true) || st.desc.contains("collapse", true)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "C${st.index} · ${st.name.ifBlank { st.desc }}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "${st.desc} · ${st.usageCount}× · ${sec}s",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    StatusPill(
+                                        text = "${pct.roundToInt()}%",
+                                        color = if (isDeep && st.usageCount > 0L) ObsidianPalette.Emerald else ObsidianPalette.Cyan
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

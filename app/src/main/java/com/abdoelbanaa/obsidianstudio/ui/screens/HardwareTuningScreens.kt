@@ -89,6 +89,96 @@ fun GpuDevfreqScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                 }
             }
 
+            if (gpu.adrenoIdlerSupported) {
+                item {
+                    ObsidianCard {
+                        SectionHeader(
+                            title = t("محرك توفير GPU (Adreno Idler)", "Adreno Idler (GPU Power Saver)"),
+                            subtitle = t(
+                                "يخفض Adreno 618 سريعاً إلى 267MHz في التصفح والفيديو ويعيد كامل الأداء فوراً في الألعاب",
+                                "Steps Adreno 618 down to 267 MHz on light UI/video and yields immediately to TZ in games"
+                            ),
+                            icon = ObsidianIcons.Leaf,
+                            accent = ObsidianPalette.Emerald,
+                            trailing = {
+                                StatusPill(
+                                    text = if (gpu.adrenoIdlerActive) t("نشط", "ON") else t("متوقف", "OFF"),
+                                    color = if (gpu.adrenoIdlerActive) ObsidianPalette.Emerald else ObsidianPalette.Amber
+                                )
+                            }
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AssistChip(
+                                onClick = { vm.applyAdrenoIdlerPreset("BatteryPro Balanced", true, 20, 20, 4000L) },
+                                label = { Text(t("متوازن BatteryPro", "BatteryPro")) }
+                            )
+                            AssistChip(
+                                onClick = { vm.applyAdrenoIdlerPreset("Ultra Battery", true, 25, 12, 5000L) },
+                                label = { Text(t("توفير أقصى", "Ultra Battery")) }
+                            )
+                            AssistChip(
+                                onClick = { vm.applyAdrenoIdlerPreset("Gaming (Off)", false, 20, 20, 4000L) },
+                                label = { Text(t("تعطيل للألعاب", "Gaming Off")) }
+                            )
+                        }
+                        ToggleSettingRow(
+                            title = t("تفعيل Adreno Idler", "Enable Adreno Idler"),
+                            subtitle = "adreno_idler/parameters/adreno_idler_active",
+                            checked = gpu.adrenoIdlerActive,
+                            onCheckedChange = { vm.setAdrenoIdlerActive(it) }
+                        )
+                        if (gpu.adrenoIdlerActive) {
+                            SliderSettingRow(
+                                title = t("عتبة الخمول (idleworkload)", "Idle Workload Ceiling (µs)"),
+                                subtitle = t("أقصى زمن انشغال GPU يُعد حملاً خفيفاً (الافتراضي 4000)", "Max GPU busy µs treated as light load (default 4000)"),
+                                value = gpu.adrenoIdlerWorkload.toFloat().coerceIn(500f, 10000f),
+                                valueRange = 500f..10000f,
+                                valueLabel = "${gpu.adrenoIdlerWorkload} µs",
+                                onValueChangeFinished = { v ->
+                                    vm.writeKernelNode(
+                                        KernelPaths.ADRENO_IDLER_WORKLOAD,
+                                        v.roundToInt().toString(),
+                                        "adreno_idler_idleworkload"
+                                    ) { vm.refreshGpu() }
+                                }
+                            )
+                            SliderSettingRow(
+                                title = t("عينات الانتظار قبل الخفض (idlewait)", "Idle Wait Samples"),
+                                subtitle = t("عدد فترات الفحص الخفيفة قبل الخفض لـ 267MHz (الافتراضي 20)", "Consecutive light samples before downclocking (default 20)"),
+                                value = gpu.adrenoIdlerIdleWait.toFloat().coerceIn(1f, 60f),
+                                valueRange = 1f..60f,
+                                valueLabel = "${gpu.adrenoIdlerIdleWait}",
+                                onValueChangeFinished = { v ->
+                                    vm.writeKernelNode(
+                                        KernelPaths.ADRENO_IDLER_IDLEWAIT,
+                                        v.roundToInt().toString(),
+                                        "adreno_idler_idlewait"
+                                    ) { vm.refreshGpu() }
+                                }
+                            )
+                            SliderSettingRow(
+                                title = t("فارق الهبوط النسبي (downdifferential)", "Down Differential (%)"),
+                                subtitle = t("نسبة الحمل التي تسمح بالهبوط الأسرع (الافتراضي 20%)", "Load % threshold for faster step-down (default 20%)"),
+                                value = gpu.adrenoIdlerDownDiff.toFloat().coerceIn(0f, 50f),
+                                valueRange = 0f..50f,
+                                valueLabel = "${gpu.adrenoIdlerDownDiff}%",
+                                onValueChangeFinished = { v ->
+                                    vm.writeKernelNode(
+                                        KernelPaths.ADRENO_IDLER_DOWNDIFF,
+                                        v.roundToInt().toString(),
+                                        "adreno_idler_downdifferential"
+                                    ) { vm.refreshGpu() }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
                 ObsidianCard {
                     SectionHeader(
@@ -252,7 +342,7 @@ fun MemoryZramScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                     ObsidianCard {
                         SectionHeader(
                             title = t("إدارة الذاكرة متعددة الأجيال (MGLRU)", "Multi-Gen LRU (MGLRU)"),
-                            subtitle = "lru_gen/enabled = ${mem.mglruMask} · min_ttl_ms = ${mem.mglruMinTtlMs} ms",
+                            subtitle = "lru_gen/enabled = ${mem.mglruMask} · ${t("مغلق افتراضياً في BatteryPro لتفادي تقطيع الاسترداد", "OFF by default in BatteryPro for stall-free reclaim")}",
                             icon = ObsidianIcons.Tune,
                             accent = ObsidianPalette.Emerald
                         )
@@ -297,6 +387,9 @@ fun MemoryZramScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                             "vfs_cache_pressure" -> t("معدل استرداد كاش الملفات والمسارات", "Reclaim tendency for dentry/inode caches")
                             "dirty_ratio" -> t("أقصى نسبة صفحات غير مكتوبة قبل التزامن", "Max % dirty RAM before synchronous writeback")
                             "dirty_background_ratio" -> t("نسبة بدء الكتابة الخلفية على التخزين", "Threshold % to start background flush")
+                            "dirty_expire_centisecs" -> t("عمر الصفحات قبل فرض الكتابة (0.01 ثانية)", "Dirty page expiration age (centisecs)")
+                            "dirty_writeback_centisecs" -> t("فاصل تجميع الكتابة الخلفية (افتراضي BatteryPro: 1500 = 15s)", "Background writeback batch interval (BatteryPro default: 1500 = 15s)")
+                            "stat_interval" -> t("فاصل تحديث إحصاءات الذاكرة (افتراضي BatteryPro: 30s لتوفير السكون)", "VM stat counter flush interval (BatteryPro default: 30s)")
                             "min_free_kbytes" -> t("الذاكرة المحجوزة للطوارئ (KB)", "Reserved emergency free memory (KB)")
                             "watermark_scale_factor" -> t("حساسية استيقاظ kswapd (10–1000)", "kswapd wakeup aggressiveness")
                             else -> "/proc/sys/vm/$k"
@@ -760,6 +853,19 @@ fun IntegrityAndRawExplorerScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                         StatusPill(if (info.susfsFeatures.isNotEmpty()) "SuSFS (${info.susfsFeatures.size})" else "SuSFS N/A", ObsidianPalette.Cyan)
                         StatusPill(if (info.nomountDetected) "NoMount ON" else "NoMount OFF", ObsidianPalette.Emerald)
                         StatusPill(if (info.selinuxEnforcing) "SELinux Enforcing" else "SELinux Permissive", if (info.selinuxEnforcing) ObsidianPalette.Emerald else ObsidianPalette.Amber)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StatusPill(if (info.easActive) "EAS Active" else "Legacy Sched", if (info.easActive) ObsidianPalette.Emerald else ObsidianPalette.Amber)
+                        StatusPill(if (info.lpmDeepSleepActive) "LPM C3/C4 ON" else "LPM Sleep OFF", if (info.lpmDeepSleepActive) ObsidianPalette.Emerald else ObsidianPalette.Coral)
+                        StatusPill(if (info.adrenoIdlerActive) "Adreno Idler ON" else "Adreno Idler OFF", if (info.adrenoIdlerActive) ObsidianPalette.Cyan else MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (info.lseAtomicsActive) StatusPill("ARMv8.2 LSE", ObsidianPalette.Amethyst)
+                        if (info.crc32CeActive) StatusPill("CRC32 CE", ObsidianPalette.Cyan)
+                        if (info.rqStatsDisabled) StatusPill("rq_stats OFF", ObsidianPalette.Emerald)
+                        if (info.defaultIoScheduler.isNotBlank()) StatusPill("I/O: ${info.defaultIoScheduler}", ObsidianPalette.Amber)
                     }
                     Spacer(Modifier.height(10.dp))
                     Text("UTS: ${info.utsRelease}", style = MaterialTheme.typography.labelMedium, color = ObsidianPalette.Cyan)

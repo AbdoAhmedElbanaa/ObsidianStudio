@@ -101,7 +101,7 @@ fun DashboardScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = snap.kernelVersion.ifBlank { "5.15.207-Obsidian" },
+                                    text = snap.kernelVersion.ifBlank { "4.14.357-Obsidian" },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = ObsidianPalette.Amethyst
                                 )
@@ -132,6 +132,15 @@ fun DashboardScreen(
                             if (snap.ksuActive) StatusPill("KazeSU", ObsidianPalette.Amethyst)
                             if (snap.susfsActive) StatusPill("SuSFS", ObsidianPalette.Cyan)
                             if (snap.nomountActive) StatusPill("NoMount", ObsidianPalette.Emerald)
+                            if (snap.lpmDeepSleepSupported) {
+                                StatusPill(
+                                    text = if (snap.lpmDeepSleepEnabled) "LPM C3/C4" else "LPM OFF!",
+                                    color = if (snap.lpmDeepSleepEnabled) ObsidianPalette.Emerald else ObsidianPalette.Coral
+                                )
+                            }
+                            if (snap.adrenoIdlerSupported && snap.adrenoIdlerActive) {
+                                StatusPill("Adreno Idler", ObsidianPalette.Emerald)
+                            }
                             StatusPill(
                                 text = t("سبات عميق ${"%.0f".format(snap.deepSleepPct)}%", "Deep Sleep ${"%.0f".format(snap.deepSleepPct)}%"),
                                 color = ObsidianPalette.Cyan
@@ -430,7 +439,7 @@ fun DashboardScreen(
                     trailing = {
                         StatusPill(
                             text = if (snap.mglruEnabled) "MGLRU ON" else "MGLRU OFF",
-                            color = if (snap.mglruEnabled) ObsidianPalette.Emerald else ObsidianPalette.Amber
+                            color = if (snap.mglruEnabled) ObsidianPalette.Emerald else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 )

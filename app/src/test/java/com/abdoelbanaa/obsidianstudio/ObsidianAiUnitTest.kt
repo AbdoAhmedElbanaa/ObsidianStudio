@@ -167,4 +167,13 @@ class ObsidianAiUnitTest {
         val (_, d3) = engine.evaluate(25_000L, 14, hybridCfg, gamingFeat, KernelAiTelemetry(), "daily_smooth", learned)
         assertTrue(d3 is AiActionDirective.ApplySilent)
     }
+
+    @Test
+    fun batteryProDefaults_matchKernel1000msSampleInterval() {
+        val cfg = AiConfig()
+        assertEquals(1000, cfg.kernelSampleIntervalMs)
+        assertFalse(cfg.computeEnsureMglru)
+        val tel = KernelAiTelemetry()
+        assertEquals(1000, tel.sampleIntervalMs)
+    }
 }
