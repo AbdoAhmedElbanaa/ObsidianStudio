@@ -1,11 +1,15 @@
 package com.abdoelbanaa.obsidianstudio.core.kernel
 
+import com.abdoelbanaa.obsidianstudio.core.model.AndroidPartialWakelock
+import com.abdoelbanaa.obsidianstudio.core.model.AppAlarmWakeup
 import com.abdoelbanaa.obsidianstudio.core.model.ChargingTruthTelemetry
 import com.abdoelbanaa.obsidianstudio.core.model.CpuIdleStateInfo
 import com.abdoelbanaa.obsidianstudio.core.model.DmesgLine
+import com.abdoelbanaa.obsidianstudio.core.model.DozeState
 import com.abdoelbanaa.obsidianstudio.core.model.FreqResidency
 import com.abdoelbanaa.obsidianstudio.core.model.PsiMetric
 import com.abdoelbanaa.obsidianstudio.core.model.ThermalZoneInfo
+import com.abdoelbanaa.obsidianstudio.core.model.WakelockBaselineSnapshot
 import com.abdoelbanaa.obsidianstudio.core.model.WakelockEntry
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -176,15 +180,18 @@ object KernelParsers {
     }
 
     /**
-     * Filters out Qualcomm virtual BCL / current / voltage / trip-level zones such as
-     * pm6150-ibat-lvl0 (mA/level, not degrees C), vbat, bcl, socd, lmh, limits.
+     * Filters out Qualcomm virtual BCL / SOC (%) / current / voltage / trip-level zones such as
+     * `soc` (battery state-of-charge %, e.g. 98% reported as 98.0°C!), `pm6150-ibat-lvl0`,
+     * `vbat`, `bcl`, `socd`, `lmh`, and `limits`.
      */
     fun isRealTemperatureZone(type: String, tempC: Float): Boolean {
         if (tempC <= 1f || tempC >= 115f) return false
-        val low = type.lowercase()
+        val low = type.trim().lowercase()
+        if (low.isEmpty() || low == "soc" || low == "bcl" || low == "capacity") return false
         val blockedTokens = listOf(
             "ibat", "vbat", "bcl", "-lvl", "lvl0", "lvl1", "lvl2",
-            "socd", "lmh", "limits", "volt", "curr", "isense", "vsense"
+            "socd", "-soc", "_soc", "capacity", "percent",
+            "lmh", "limits", "volt", "curr", "isense", "vsense", "cdev"
         )
         return blockedTokens.none { low.contains(it) }
     }
@@ -256,19 +263,353 @@ object KernelParsers {
         return rx to tx
     }
 
-    fun parseWakeupSources(lines: List<String>): List<WakelockEntry> {
+    fun parseWakeupSources(lines: List<String>, limit: Int = 250): List<WakelockEntry> {
         val list = mutableListOf<WakelockEntry>()
         for (line in lines.drop(1)) {
             val cols = line.trim().split(Regex("\\s+"))
             if (cols.size < 7) continue
             val name = cols[0]
             val activeCount = cols[1].toLongOrNull() ?: continue
+            val eventCount = cols.getOrNull(2)?.toLongOrNull() ?: 0L
+            val wakeupCount = cols.getOrNull(3)?.toLongOrNull() ?: 0L
+            val expireCount = cols.getOrNull(4)?.toLongOrNull() ?: 0L
+            val activeSince = cols.getOrNull(5)?.toLongOrNull() ?: 0L
             val totalTime = cols[6].toLongOrNull() ?: continue
-            if (totalTime > 0L) {
-                list.add(WakelockEntry(name = name, activeCount = activeCount, totalTimeMs = totalTime))
+            val maxTime = cols.getOrNull(7)?.toLongOrNull() ?: 0L
+            val lastChange = cols.getOrNull(8)?.toLongOrNull() ?: 0L
+            val preventSuspend = cols.getOrNull(9)?.toLongOrNull() ?: 0L
+            if (totalTime > 0L || activeCount > 0L || activeSince > 0L) {
+                list.add(
+                    WakelockEntry(
+                        name = name,
+                        activeCount = activeCount,
+                        totalTimeMs = totalTime,
+                        eventCount = eventCount,
+                        wakeupCount = wakeupCount,
+                        expireCount = expireCount,
+                        activeTimeMs = activeSince,
+                        maxTimeMs = maxTime,
+                        lastChangeMs = lastChange,
+                        preventSuspendTimeMs = preventSuspend
+                    )
+                )
             }
         }
-        return list.sortedByDescending { it.totalTimeMs }.take(25)
+        return mergeDuplicateWakelockEntries(list)
+            .sortedWith(compareByDescending<WakelockEntry> { it.preventSuspendTimeMs }.thenByDescending { it.totalTimeMs })
+            .take(limit)
+    }
+
+    /**
+     * Merges multiple kernel `struct wakeup_source` instances that legitimately share
+     * the same name (e.g. multiple `NETLINK`, `eventpoll`, or `timerfd` handles under
+     * `/sys/class/wakeup/wakeup*`), preserving first-seen order and preventing both
+     * baseline-map overwrites and duplicate Compose LazyColumn keys.
+     */
+    fun mergeDuplicateWakelockEntries(entries: List<WakelockEntry>): List<WakelockEntry> {
+        if (entries.size <= 1) return entries
+        val merged = LinkedHashMap<String, WakelockEntry>(entries.size)
+        for (e in entries) {
+            val prev = merged[e.name]
+            if (prev == null) {
+                merged[e.name] = e
+            } else {
+                merged[e.name] = prev.copy(
+                    activeCount = prev.activeCount + e.activeCount,
+                    totalTimeMs = prev.totalTimeMs + e.totalTimeMs,
+                    eventCount = prev.eventCount + e.eventCount,
+                    wakeupCount = prev.wakeupCount + e.wakeupCount,
+                    expireCount = prev.expireCount + e.expireCount,
+                    activeTimeMs = maxOf(prev.activeTimeMs, e.activeTimeMs),
+                    maxTimeMs = maxOf(prev.maxTimeMs, e.maxTimeMs),
+                    lastChangeMs = maxOf(prev.lastChangeMs, e.lastChangeMs),
+                    preventSuspendTimeMs = prev.preventSuspendTimeMs + e.preventSuspendTimeMs,
+                    blocked = prev.blocked || e.blocked,
+                    blockedCount = prev.blockedCount + e.blockedCount,
+                    isUserspace = prev.isUserspace || e.isUserspace
+                )
+            }
+        }
+        return merged.values.toList()
+    }
+
+    /**
+     * Parses pipe-delimited `/sys/class/wakeup/wakeup*` lines produced by KernelRepository:
+     * name|active_count|event_count|wakeup_count|expire_count|active_time_ms|total_time_ms|max_time_ms|last_change_ms|prevent_suspend_time_ms|blocked|blocked_count
+     */
+    fun parseWakeupClassLines(
+        lines: List<String>,
+        userspaceLocks: Set<String> = emptySet(),
+        blockedRuleSet: List<String> = emptyList(),
+        blockerEnabled: Boolean = true,
+        strictSafety: Boolean = true
+    ): List<WakelockEntry> {
+        val list = ArrayList<WakelockEntry>(lines.size)
+        for (line in lines) {
+            if (line.isBlank()) continue
+            val p = line.split('|')
+            if (p.size < 10) continue
+            val name = p[0].trim()
+            if (name.isEmpty()) continue
+            val activeCount = p[1].trim().toLongOrNull() ?: 0L
+            val eventCount = p[2].trim().toLongOrNull() ?: 0L
+            val wakeupCount = p[3].trim().toLongOrNull() ?: 0L
+            val expireCount = p[4].trim().toLongOrNull() ?: 0L
+            val activeTimeMs = p[5].trim().toLongOrNull() ?: 0L
+            val totalTimeMs = p[6].trim().toLongOrNull() ?: 0L
+            val maxTimeMs = p[7].trim().toLongOrNull() ?: 0L
+            val lastChangeMs = p[8].trim().toLongOrNull() ?: 0L
+            val preventSuspendMs = p[9].trim().toLongOrNull() ?: 0L
+            val kernelBlockedRaw = p.getOrNull(10)?.trim().orEmpty()
+            val blocked = if (kernelBlockedRaw.isNotEmpty()) {
+                parseKernelBool(kernelBlockedRaw, false)
+            } else {
+                blockerEnabled && matchesAnyWakelockRule(name, blockedRuleSet, strictSafety)
+            }
+            val blockedCount = p.getOrNull(11)?.trim()?.toLongOrNull() ?: 0L
+            list.add(
+                WakelockEntry(
+                    name = name,
+                    activeCount = activeCount,
+                    totalTimeMs = totalTimeMs,
+                    eventCount = eventCount,
+                    wakeupCount = wakeupCount,
+                    expireCount = expireCount,
+                    activeTimeMs = activeTimeMs,
+                    maxTimeMs = maxTimeMs,
+                    lastChangeMs = lastChangeMs,
+                    preventSuspendTimeMs = preventSuspendMs,
+                    blocked = blocked,
+                    blockedCount = blockedCount,
+                    isUserspace = name in userspaceLocks
+                )
+            )
+        }
+        return mergeDuplicateWakelockEntries(list)
+    }
+
+    private val SAFE_WL_RULE_REGEX = Regex("^[A-Za-z0-9_\\-.:@,/\\[\\]+ ]+\\*?$")
+
+    fun sanitizeWakelockRule(raw: String): String? {
+        val clean = raw.trim().replace(";", "").replace("\n", "").replace("\r", "")
+        if (clean.isEmpty() || clean.length >= 96) return null
+        if (!SAFE_WL_RULE_REGEX.matches(clean)) return null
+        if (clean.endsWith("*") && clean.length - 1 < 3) return null
+        return clean
+    }
+
+    fun parseSemicolonRuleList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val seen = LinkedHashSet<String>()
+        for (part in raw.split(';')) {
+            val clean = sanitizeWakelockRule(part) ?: continue
+            seen.add(clean)
+        }
+        return seen.toList()
+    }
+
+    fun formatSemicolonRuleList(rules: List<String>, strictSafety: Boolean = false): String {
+        val seen = LinkedHashSet<String>()
+        for (r in rules) {
+            val clean = sanitizeWakelockRule(r) ?: continue
+            if (strictSafety && !clean.endsWith("*") && WakelockCatalog.isKernelProtectedCritical(clean)) {
+                continue
+            }
+            seen.add(clean)
+        }
+        return seen.take(64).joinToString(";")
+    }
+
+    fun matchesAnyWakelockRule(name: String, rules: List<String>, strictSafety: Boolean = true): Boolean {
+        if (name.isBlank() || rules.isEmpty()) return false
+        if (strictSafety && WakelockCatalog.isKernelProtectedCritical(name)) return false
+        for (rule in rules) {
+            if (rule.endsWith("*")) {
+                val prefix = rule.dropLast(1)
+                if (prefix.length >= 3 && name.startsWith(prefix)) return true
+            } else if (name == rule) {
+                return true
+            }
+        }
+        return false
+    }
+
+    data class BlockerStatsParsed(
+        val version: String = "",
+        val enabled: Boolean = true,
+        val strictSafety: Boolean = true,
+        val activeRules: Int = 0,
+        val rejectedCritical: Int = 0,
+        val totalBlockedEvents: Long = 0L,
+        val rules: List<String> = emptyList()
+    )
+
+    fun parseBlockerStats(lines: List<String>): BlockerStatsParsed {
+        val kv = LinkedHashMap<String, String>()
+        val rules = mutableListOf<String>()
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            if (trimmed.startsWith("rule|")) {
+                val r = trimmed.removePrefix("rule|").trim()
+                if (r.isNotEmpty()) rules.add(r)
+            } else {
+                val idx = trimmed.indexOf('=')
+                if (idx > 0) {
+                    kv[trimmed.substring(0, idx).trim()] = trimmed.substring(idx + 1).trim()
+                }
+            }
+        }
+        return BlockerStatsParsed(
+            version = kv["version"].orEmpty(),
+            enabled = parseKernelBool(kv["enabled"], true),
+            strictSafety = parseKernelBool(kv["strict_safety"], true),
+            activeRules = kv["active_rules"]?.toIntOrNull() ?: rules.size,
+            rejectedCritical = kv["rejected_critical"]?.toIntOrNull() ?: 0,
+            totalBlockedEvents = kv["total_blocked_events"]?.toLongOrNull() ?: 0L,
+            rules = rules
+        )
+    }
+
+    fun parseLastSuspendTime(raw: String?): Pair<Double, Double> {
+        val parts = raw?.trim()?.split(Regex("\\s+")).orEmpty()
+        if (parts.size < 2) return 0.0 to 0.0
+        val overhead = parts[0].toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        val sleep = parts[1].toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        return overhead to sleep
+    }
+
+    /**
+     * Computes safe non-negative session deltas since [baseline]. If a counter dropped
+     * (e.g. reboot or reset_stats), falls back gracefully to the current live counter.
+     */
+    fun computeWakelockDeltas(
+        liveEntries: List<WakelockEntry>,
+        baseline: WakelockBaselineSnapshot?
+    ): List<WakelockEntry> {
+        if (baseline == null) return liveEntries
+        fun delta(curr: Long, base: Long): Long = if (curr >= base) curr - base else curr
+        return liveEntries.map { e ->
+            val b = baseline.entries[e.name] ?: return@map e
+            e.copy(
+                activeCount = delta(e.activeCount, b.activeCount),
+                eventCount = delta(e.eventCount, b.eventCount),
+                wakeupCount = delta(e.wakeupCount, b.wakeupCount),
+                expireCount = delta(e.expireCount, b.expireCount),
+                totalTimeMs = delta(e.totalTimeMs, b.totalTimeMs),
+                preventSuspendTimeMs = delta(e.preventSuspendTimeMs, b.preventSuspendTimeMs),
+                blockedCount = delta(e.blockedCount, b.blockedCount)
+            )
+        }
+    }
+
+    fun parseDumpsysDeviceIdle(
+        lines: List<String>,
+        constantsRaw: String = "",
+        whitelistLines: List<String> = emptyList()
+    ): DozeState {
+        if (lines.isEmpty()) return DozeState(supported = false)
+        var deepEnabled = true
+        var lightEnabled = true
+        var deepState = "UNKNOWN"
+        var lightState = "UNKNOWN"
+        for (line in lines) {
+            val t = line.trim()
+            when {
+                t.startsWith("mDeepEnabled=") -> deepEnabled = parseKernelBool(t.substringAfter('='), true)
+                t.startsWith("mLightEnabled=") -> lightEnabled = parseKernelBool(t.substringAfter('='), true)
+                t.startsWith("mState=") -> deepState = t.substringAfter('=').substringBefore(' ').trim()
+                t.startsWith("mLightState=") -> lightState = t.substringAfter('=').substringBefore(' ').trim()
+            }
+        }
+        val wl = LinkedHashSet<String>()
+        for (line in whitelistLines) {
+            val t = line.trim()
+            if (t.isEmpty()) continue
+            val parts = t.split(',')
+            // format: system,pkg,uid | user,pkg,uid | system-excidle,pkg,uid
+            if (parts.size >= 2 && parts[0].trim() == "user") {
+                val pkg = parts[1].trim()
+                if (pkg.isNotEmpty()) wl.add(pkg)
+            }
+        }
+        val cleanConst = constantsRaw.trim().let { if (it.equals("null", ignoreCase = true)) "" else it }
+        return DozeState(
+            supported = deepState != "UNKNOWN" || lightState != "UNKNOWN",
+            deepEnabled = deepEnabled,
+            lightEnabled = lightEnabled,
+            deepState = deepState,
+            lightState = lightState,
+            deviceIdleConstants = cleanConst,
+            whitelistedPackages = wl.sorted()
+        )
+    }
+
+    private val PARTIAL_WL_REGEX = Regex(
+        "^\\s*([A-Z0-9_]+_WAKE_LOCK)\\s+'([^']*)'(?:\\s+([A-Z_]+))?\\s*(.*?)\\(uid=(\\d+),\\s*pid=(\\d+)(?:,\\s*pkg=([^),\\s]+))?"
+    )
+
+    fun parseDumpsysPartialWakelocks(lines: List<String>): List<AndroidPartialWakelock> {
+        val result = mutableListOf<AndroidPartialWakelock>()
+        for (line in lines) {
+            val m = PARTIAL_WL_REGEX.find(line)
+            if (m != null) {
+                val type = m.groupValues[1]
+                val tag = m.groupValues[2]
+                val mid = m.groupValues[4].trim()
+                val uid = m.groupValues[5].toIntOrNull() ?: -1
+                val pid = m.groupValues[6].toIntOrNull() ?: -1
+                val pkg = m.groupValues[7].trim()
+                val dur = Regex("ACQ=([^\\s(]+)").find(line)?.groupValues?.get(1)
+                    ?: Regex("([+-]?\\d+[dhms][\\w]*)").find(mid)?.groupValues?.get(1).orEmpty()
+                result.add(
+                    AndroidPartialWakelock(
+                        type = type,
+                        tag = tag.ifBlank { "(unnamed)" },
+                        packageName = pkg,
+                        uid = uid,
+                        pid = pid,
+                        durationText = dur
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    private val ALARM_HDR_REGEX = Regex("^\\s*u\\d+a\\d+:([^\\s]+)\\s+([+\\-\\w.]+)\\s+running,\\s+(\\d+)\\s+wakeups:")
+    private val ALARM_ALT_REGEX = Regex("^\\s*([a-zA-Z0-9_.]+)\\s+.*?(\\d+)\\s+wakeups")
+
+    fun parseDumpsysTopAlarms(lines: List<String>, limit: Int = 20): List<AppAlarmWakeup> {
+        val map = LinkedHashMap<String, AppAlarmWakeup>()
+        for (line in lines) {
+            val m1 = ALARM_HDR_REGEX.find(line)
+            if (m1 != null) {
+                val pkg = m1.groupValues[1].trim()
+                val running = m1.groupValues[2].trim()
+                val wakes = m1.groupValues[3].toLongOrNull() ?: 0L
+                if (wakes > 0L) {
+                    val prev = map[pkg]
+                    if (prev == null || wakes > prev.wakeups) {
+                        map[pkg] = AppAlarmWakeup(pkg, wakes, running)
+                    }
+                }
+                continue
+            }
+            if ("wakeups:" in line && ":" in line) {
+                val afterColon = line.substringAfter(':').trim()
+                val pkg = afterColon.substringBefore(' ').trim()
+                val m2 = ALARM_ALT_REGEX.find(afterColon)
+                val wakes = m2?.groupValues?.get(2)?.toLongOrNull() ?: 0L
+                if (pkg.contains('.') && wakes > 0L) {
+                    val prev = map[pkg]
+                    if (prev == null || wakes > prev.wakeups) {
+                        map[pkg] = AppAlarmWakeup(pkg, wakes, "")
+                    }
+                }
+            }
+        }
+        return map.values.sortedByDescending { it.wakeups }.take(limit)
     }
 
     fun parseDmesgLines(lines: List<String>): List<DmesgLine> {
