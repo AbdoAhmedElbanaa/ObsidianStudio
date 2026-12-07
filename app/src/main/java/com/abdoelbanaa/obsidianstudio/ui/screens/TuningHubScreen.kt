@@ -30,6 +30,7 @@ enum class TuningSection {
     MEMORY_ZRAM,
     DISPLAY,
     VIBRATION,
+    WAKELOCK_POWER,
     STORAGE_NETWORK,
     THERMAL,
     INTEGRITY_RAW
@@ -50,10 +51,15 @@ private data class TuningHubCard(
 fun TuningHubScreen(
     vm: ObsidianViewModel,
     activeSection: TuningSection,
-    onSelectSection: (TuningSection) -> Unit
+    onSelectSection: (TuningSection) -> Unit,
+    onOpenWakelock: () -> Unit = {}
 ) {
     when (activeSection) {
-        TuningSection.HUB -> TuningHubOverview(vm, onSelectSection)
+        TuningSection.HUB -> TuningHubOverview(vm) { sec ->
+            if (sec == TuningSection.WAKELOCK_POWER) onOpenWakelock()
+            else onSelectSection(sec)
+        }
+        TuningSection.WAKELOCK_POWER -> WakelockPowerScreen(vm)
         TuningSection.CPU_GOVERNORS -> CpuTuningScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
         TuningSection.GPU_DEVFREQ -> GpuDevfreqScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
         TuningSection.MEMORY_ZRAM -> MemoryZramScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
@@ -77,7 +83,7 @@ private fun TuningHubOverview(
 
     val vibPct = KernelParsers.ulevelToPercent(vibCfg.ulevel)
 
-    val cards = remember(snap.littleGov, snap.bigGov, snap.gpuGov, snap.adrenoIdlerActive, snap.lpmDeepSleepEnabled, snap.zramAlgo, snap.hottestTempC, vibCfg.hasCustomSaved, vibPct, vibCfg.applyOnBoot) {
+    val cards = remember(snap.littleGov, snap.bigGov, snap.gpuGov, snap.adrenoIdlerActive, snap.lpmDeepSleepEnabled, snap.wakelockBlockerEnabled, snap.wakelockBlockedRulesCount, snap.wakelockTotalBlockedEvents, snap.zramAlgo, snap.hottestTempC, vibCfg.hasCustomSaved, vibPct, vibCfg.applyOnBoot) {
         listOf(
             TuningHubCard(
                 section = TuningSection.CPU_GOVERNORS,
@@ -136,6 +142,24 @@ private fun TuningHubOverview(
                 keywords = "vibration haptic vibrator aw8624 motor gain ulevel brake intensity ring notification keyboard click اهتزاز فيبريشن هزاز نقر",
                 icon = ObsidianIcons.Haptics,
                 accent = ObsidianPalette.Amethyst
+            ),
+            TuningHubCard(
+                section = TuningSection.WAKELOCK_POWER,
+                titleAr = "استوديو Wakelock والتحكم الشامل بالطاقة",
+                titleEn = "Wakelock Blocker & Full Power Studio",
+                descAr = if (snap.wakelockBlockerEnabled && snap.wakelockBlockedRulesCount > 0) {
+                    "نشط (${snap.wakelockBlockedRulesCount} قاعدة · ${snap.wakelockTotalBlockedEvents} حجب) · اختبار سكون ليلي Δ · LPM · Doze · AppOps"
+                } else {
+                    "حجب Wakelocks الكيرنل بأمان، اختبار السكون Δ، سبب آخر استيقاظ، LPM وWorkqueue وDoze وصلاحيات التطبيقات"
+                },
+                descEn = if (snap.wakelockBlockerEnabled && snap.wakelockBlockedRulesCount > 0) {
+                    "Active (${snap.wakelockBlockedRulesCount} rules · ${snap.wakelockTotalBlockedEvents} blocked) · Overnight Δ · LPM · Doze · AppOps"
+                } else {
+                    "Safe kernel wakelock blocker, overnight Δ sleep test, wakeup reasons, LPM/suspend, Doze & per-app AppOps"
+                },
+                keywords = "wakelock weaklock wakeup boeffla blocker sleep deep doze deviceidle appops power lpm suspend workqueue alarm سكون طاقة بطارية حجب موقظات",
+                icon = ObsidianIcons.Wakelock,
+                accent = ObsidianPalette.Cyan
             ),
             TuningHubCard(
                 section = TuningSection.STORAGE_NETWORK,

@@ -35,7 +35,8 @@ fun DashboardScreen(
     onOpenThermal: () -> Unit,
     onOpenProfiles: () -> Unit,
     onOpenAi: () -> Unit = {},
-    onOpenAiSettings: () -> Unit = {}
+    onOpenAiSettings: () -> Unit = {},
+    onOpenWakelock: () -> Unit = {}
 ) {
     val snap by vm.snapshot.collectAsState()
     val history by vm.history.collectAsState()
@@ -140,6 +141,12 @@ fun DashboardScreen(
                             }
                             if (snap.adrenoIdlerSupported && snap.adrenoIdlerActive) {
                                 StatusPill("Adreno Idler", ObsidianPalette.Emerald)
+                            }
+                            if (snap.wakelockBlockerSupported && snap.wakelockBlockerEnabled && snap.wakelockBlockedRulesCount > 0) {
+                                StatusPill(
+                                    text = "WL ${snap.wakelockBlockedRulesCount}r · ${snap.wakelockTotalBlockedEvents}×",
+                                    color = ObsidianPalette.Amethyst
+                                )
                             }
                             if (snap.chargingTruth.supported) {
                                 when (snap.chargingTruth.mode) {
@@ -289,6 +296,9 @@ fun DashboardScreen(
                     color = if (snap.chargingSuspended) ObsidianPalette.Amber else ObsidianPalette.Emerald
                 ) {
                     vm.toggleChargeBypass(!snap.chargingSuspended)
+                }
+                QuickActionPill(t("Wakelock والسكون", "Wakelock Studio"), ObsidianIcons.Wakelock, ObsidianPalette.Cyan) {
+                    onOpenWakelock()
                 }
                 QuickActionPill(t("تقرير فوري", "Quick Report"), ObsidianIcons.Report, ObsidianPalette.Emerald) {
                     vm.generateReport("snapshot", "Obsidian Live Audit Snapshot")

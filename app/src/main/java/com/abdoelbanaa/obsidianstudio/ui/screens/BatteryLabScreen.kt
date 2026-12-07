@@ -17,7 +17,10 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
-fun BatteryLabScreen(vm: ObsidianViewModel) {
+fun BatteryLabScreen(
+    vm: ObsidianViewModel,
+    onOpenWakelock: () -> Unit = {}
+) {
     LaunchedEffect(Unit) { vm.refreshBatteryAnalytics(24) }
 
     val snap by vm.snapshot.collectAsState()
@@ -468,8 +471,13 @@ fun BatteryLabScreen(vm: ObsidianViewModel) {
                 SectionHeader(
                     title = t("أكثر موقظات الكيرنل استهلاكاً (Wakelocks)", "Top Kernel Wakelocks"),
                     subtitle = t("يساعد في اكتشاف سبب استنزاف البطارية أثناء السكون", "Identify what prevents deep sleep during standby"),
-                    icon = ObsidianIcons.Shield,
-                    accent = ObsidianPalette.Coral
+                    icon = ObsidianIcons.Wakelock,
+                    accent = ObsidianPalette.Coral,
+                    trailing = {
+                        TextButton(onClick = onOpenWakelock) {
+                            Text(t("تحكم كامل", "Full Studio"))
+                        }
+                    }
                 )
                 Spacer(Modifier.height(8.dp))
                 if (summary.wakelocks.isEmpty()) {
@@ -479,7 +487,7 @@ fun BatteryLabScreen(vm: ObsidianViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    for (w in summary.wakelocks.take(12)) {
+                    for (w in summary.wakelocks.take(10)) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -487,15 +495,23 @@ fun BatteryLabScreen(vm: ObsidianViewModel) {
                             Column(Modifier.weight(1f)) {
                                 Text(w.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "${w.activeCount} ${t("استيقاظ", "wakeups")}",
+                                    "${w.activeCount} ${t("استيقاظ", "wakes")} · ${t("منع نوم", "prev")} ${w.preventSuspendTimeMs / 1000}s" +
+                                        if (w.blocked) " · ${t("محجوب", "BLOCKED")} ${w.blockedCount}×" else "",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (w.blocked) ObsidianPalette.Amethyst else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            StatusPill("${w.totalTimeMs / 1000}s", ObsidianPalette.Amber)
+                            StatusPill("${w.totalTimeMs / 1000}s", if (w.blocked) ObsidianPalette.Amethyst else ObsidianPalette.Amber)
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                     }
+                }
+                Spacer(Modifier.height(10.dp))
+                FilledTonalButton(
+                    onClick = onOpenWakelock,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(t("فتح استوديو Wakelock والتحكم الكامل بالطاقة →", "Open Full Wakelock & Power Studio →"))
                 }
             }
         }

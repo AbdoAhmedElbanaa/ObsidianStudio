@@ -158,4 +158,11 @@ object ObsidianIcons {
     val AiBrain: ImageVector by lazy {
         icon("AiBrain", "M12 2 L14.4 8.6 L21 11 L14.4 13.4 L12 20 L9.6 13.4 L3 11 L9.6 8.6 L12 2 Z M19 15 L20.1 17.9 L23 19 L20.1 20.1 L19 23 L17.9 20.1 L15 19 L17.9 17.9 L19 15 Z")
     }
+
+    val Wakelock: ImageVector by lazy {
+        icon(
+            "Wakelock",
+            "M12.5 3 C7.8 3 4 6.8 4 11.5 C4 16.2 7.8 20 12.5 20 C15.4 20 18 18.5 19.5 16.2 C18.5 16.6 17.4 16.8 16.2 16.8 C12.2 16.8 9 13.6 9 9.6 C9 6.9 10.5 4.5 12.7 3.1 C12.6 3.0 12.5 3.0 12.5 3 Z M16 4 h5 v1.6 L17.8 9 H21 v1.6 h-5 V9 L19.2 5.6 H16 V4 Z"
+        )
+    }
 }
