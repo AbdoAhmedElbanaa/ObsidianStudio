@@ -16,7 +16,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelPaths
-import com.abdoelbanaa.obsidianstudio.core.root.RootShell
 import com.abdoelbanaa.obsidianstudio.ui.ObsidianViewModel
 import com.abdoelbanaa.obsidianstudio.ui.components.*
 import com.abdoelbanaa.obsidianstudio.ui.theme.*
@@ -910,7 +909,7 @@ fun IntegrityAndRawExplorerScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                             AssistChip(
                                 onClick = {
                                     rawPath = bm
-                                    scope.launch { rawValue = RootShell.readFile(bm) ?: "(unreadable)" }
+                                    scope.launch { rawValue = vm.readRawNodeWithToast(bm) }
                                 },
                                 label = { Text(bm.substringAfterLast('/')) }
                             )
@@ -934,7 +933,7 @@ fun IntegrityAndRawExplorerScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(
-                            onClick = { scope.launch { rawValue = RootShell.readFile(rawPath.trim()) ?: "(not found)" } },
+                            onClick = { scope.launch { rawValue = vm.readRawNodeWithToast(rawPath.trim()) } },
                             modifier = Modifier.weight(1f)
                         ) { Text(t("قراءة", "Read")) }
                         Button(
@@ -942,8 +941,14 @@ fun IntegrityAndRawExplorerScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                             modifier = Modifier.weight(1f)
                         ) { Text(t("كتابة", "Write")) }
                         OutlinedButton(onClick = {
-                            vm.updateSettings { s -> s.copy(sysfsBookmarks = s.sysfsBookmarks + rawPath.trim()) }
-                            vm.notify("Bookmarked node")
+                            val clean = rawPath.trim()
+                            if (clean.isNotBlank()) {
+                                if (clean in settings.sysfsBookmarks) {
+                                    vm.notify("Node already bookmarked")
+                                } else {
+                                    vm.updateSettings { s -> s.copy(sysfsBookmarks = s.sysfsBookmarks + clean) }
+                                }
+                            }
                         }) { Text("★") }
                     }
                 }

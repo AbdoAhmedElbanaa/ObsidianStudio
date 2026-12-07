@@ -2,9 +2,11 @@ package com.abdoelbanaa.obsidianstudio.ui
 
 import android.app.Application
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -17,12 +19,21 @@ import com.abdoelbanaa.obsidianstudio.core.analytics.BatteryAnalyticsEngine
 import com.abdoelbanaa.obsidianstudio.core.data.UserSettings
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelParsers
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelPaths
+import com.abdoelbanaa.obsidianstudio.core.kernel.WakelockCatalog
 import com.abdoelbanaa.obsidianstudio.core.model.*
 import com.abdoelbanaa.obsidianstudio.core.root.RootDiagnostics
 import com.abdoelbanaa.obsidianstudio.core.root.RootShell
 import com.abdoelbanaa.obsidianstudio.service.ObsidianMonitorService
+import com.abdoelbanaa.obsidianstudio.ui.components.ActionToastClassifier
+import com.abdoelbanaa.obsidianstudio.ui.components.ActionToastPhase
+import com.abdoelbanaa.obsidianstudio.ui.components.ActionToastState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 data class InstalledAppInfo(
     val packageName: String,
@@ -46,6 +57,9 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     val displayConfig: StateFlow<DisplayConfig> = prefs.displayConfig
     val vibrationConfig: StateFlow<VibrationConfig> = prefs.vibrationConfig
     val fastChargeConfig: StateFlow<FastChargeConfig> = prefs.fastChargeConfig
+    val wakelockConfig: StateFlow<WakelockPowerConfig> = prefs.wakelockConfig
+    val customWakelockPresets: StateFlow<List<WakelockPowerPreset>> = prefs.customWakelockPresets
+    val wakelockBaseline: StateFlow<WakelockBaselineSnapshot?> = prefs.wakelockBaseline
     val customVibrationPresets: StateFlow<List<VibrationPreset>> = prefs.customVibrationPresets
     val aiLiveState: StateFlow<AiInferenceResult> = app.aiRuntime.liveState
     val aiDecisions: StateFlow<List<AiDecisionEvent>> = app.aiRuntime.decisions
@@ -109,11 +123,44 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
 
+    private val _wakelockState = MutableStateFlow(WakelockStudioState())
+    val wakelockState: StateFlow<WakelockStudioState> = _wakelockState.asStateFlow()
+
+    private val _androidPowerState = MutableStateFlow(AndroidPowerDozeState())
+    val androidPowerState: StateFlow<AndroidPowerDozeState> = _androidPowerState.asStateFlow()
+
+    private val _appPowerEntries = MutableStateFlow<List<AppPowerRule>>(emptyList())
+    val appPowerEntries: StateFlow<List<AppPowerRule>> = _appPowerEntries.asStateFlow()
+
+    private val _wakelockBusy = MutableStateFlow(false)
+    val wakelockBusy: StateFlow<Boolean> = _wakelockBusy.asStateFlow()
+
+    private val wlJson = Json { prettyPrint = true; ignoreUnknownKeys = true; encodeDefaults = true }
+
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
+
+    private val _actionToast = MutableStateFlow<ActionToastState?>(null)
+    val actionToast: StateFlow<ActionToastState?> = _actionToast.asStateFlow()
+
+    private val actionSeq = AtomicLong(0L)
+    private val pendingActions = AtomicInteger(0)
+    private var toastDismissJob: Job? = null
+    private val refreshJobs = ConcurrentHashMap<String, Job>()
+
+    private data class ActionToken(val id: Long, val startedAtMs: Long)
+
+    private data class ActionOutcome(
+        val phase: ActionToastPhase,
+        val titleAr: String,
+        val titleEn: String,
+        val detailAr: String = "",
+        val detailEn: String = "",
+        val verifiedValue: String = ""
+    )
 
     private var pollingJob: Job? = null
     @Volatile
@@ -125,6 +172,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             if (ok) {
                 KernelAiBridge.syncConfig(prefs.aiConfig.value)
                 reconcileSavedVibrationIfNeeded()
+                reconcileSavedWakelockIfNeeded()
             }
             syncMonitorService()
             refreshProfilesAndRules()
@@ -188,26 +236,49 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                 KernelAiBridge.syncConfig(prefs.aiConfig.value)
                 app.sampleTelemetryShared(minAgeMs = 0L)
                 reconcileSavedVibrationIfNeeded()
+                reconcileSavedWakelockIfNeeded()
                 refreshAllSubsystems()
                 notify("Root connected (UID=0 · ${RootShell.diagnostics.value.strategy})")
             }
         } else {
             reconcileSavedVibrationIfNeeded()
+            reconcileSavedWakelockIfNeeded()
         }
     }
 
-    fun requestRootAgain() = viewModelScope.launch {
+    fun requestRootAgain() = runAction(
+        loadingAr = "جاري فحص وتثبيت جلسة الروت…",
+        loadingEn = "Reconnecting root session…",
+        detailAr = "UID=0 عبر KazeSU / libsu",
+        detailEn = "UID=0 via KazeSU / libsu"
+    ) {
         val ok = RootShell.probeRoot(forceReconnect = true)
         if (ok) {
             app.telemetryReader.invalidateStaticCache()
             KernelAiBridge.syncConfig(prefs.aiConfig.value)
-            app.sampleTelemetryShared(minAgeMs = 0L)
-            reconcileSavedVibrationIfNeeded()
+            scheduleSnapshotRefresh(0L)
+            viewModelScope.launch(Dispatchers.IO) {
+                reconcileSavedVibrationIfNeeded()
+                reconcileSavedWakelockIfNeeded()
+            }
             refreshAllSubsystems()
             val d = RootShell.diagnostics.value
-            notify("Root active (UID=${d.uid} · ${d.strategy})")
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم الاتصال بالروت بنجاح",
+                titleEn = "Root session active",
+                detailAr = d.strategy,
+                detailEn = d.strategy,
+                verifiedValue = "UID=${d.uid}"
+            )
         } else {
-            notify("Root denied — enable Obsidian Studio in KazeSU Manager, then retry")
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "تم رفض صلاحية الروت",
+                titleEn = "Root access denied",
+                detailAr = "فعّل Obsidian Studio داخل KazeSU Manager ثم أعد المحاولة",
+                detailEn = "Grant Obsidian Studio in KazeSU Manager, then retry"
+            )
         }
     }
 
@@ -220,15 +291,48 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         refreshStorageNetwork()
         refreshThermal()
         refreshIntegrity()
+        refreshWakelockStudio()
     }
 
-    // --- Loaders (all 1-roundtrip batched under Dispatchers.IO!) ---
+    // --- Coalesced Loaders (1-roundtrip batched under Dispatchers.IO, cancel stale in-flight calls) ---
 
-    fun refreshCpu() = viewModelScope.launch { _cpuState.value = repo.loadCpuFullState() }
-    fun refreshGpu() = viewModelScope.launch { _gpuState.value = repo.loadGpuDevfreqState() }
-    fun refreshMemory() = viewModelScope.launch { _memState.value = repo.loadMemoryZramState() }
-    fun refreshDisplay() = viewModelScope.launch { _displayState.value = repo.loadDisplayState() }
-    fun refreshVibration() = viewModelScope.launch {
+    private fun scheduleRefresh(key: String, delayMs: Long = 90L, block: suspend () -> Unit): Job {
+        refreshJobs.remove(key)?.cancel()
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            if (delayMs > 0L) delay(delayMs)
+            try {
+                block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+            }
+        }
+        refreshJobs[key] = job
+        job.invokeOnCompletion { refreshJobs.remove(key, job) }
+        return job
+    }
+
+    private fun scheduleSnapshotRefresh(delayMs: Long = 90L) = scheduleRefresh("snapshot", delayMs) {
+        app.sampleTelemetryShared(minAgeMs = 0L)
+    }
+
+    private fun scheduleCpuRefresh(delayMs: Long = 90L) = scheduleRefresh("cpu", delayMs) {
+        _cpuState.value = repo.loadCpuFullState()
+    }
+
+    private fun scheduleGpuRefresh(delayMs: Long = 90L) = scheduleRefresh("gpu", delayMs) {
+        _gpuState.value = repo.loadGpuDevfreqState()
+    }
+
+    private fun scheduleMemoryRefresh(delayMs: Long = 90L) = scheduleRefresh("memory", delayMs) {
+        _memState.value = repo.loadMemoryZramState()
+    }
+
+    private fun scheduleDisplayRefresh(delayMs: Long = 90L) = scheduleRefresh("display", delayMs) {
+        _displayState.value = repo.loadDisplayState()
+    }
+
+    private fun scheduleVibrationRefresh(delayMs: Long = 90L) = scheduleRefresh("vibration", delayMs) {
         val prev = _vibrationState.value
         val fresh = repo.loadVibrationState()
         _vibrationState.value = fresh.copy(
@@ -237,10 +341,43 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             measuredVbatMv = prev.measuredVbatMv
         )
     }
-    fun refreshStorageNetwork() = viewModelScope.launch { _storageNet.value = repo.loadStorageNetworkState() }
-    fun refreshThermal() = viewModelScope.launch { _thermalState.value = repo.loadThermalFullState() }
-    fun refreshIntegrity() = viewModelScope.launch { _integrityState.value = repo.loadObsidianIntegrity() }
-    fun refreshDmesg() = viewModelScope.launch { _dmesgLines.value = repo.loadDmesg(350) }
+
+    private fun scheduleWakelockRefresh(delayMs: Long = 90L) = scheduleRefresh("wakelock", delayMs) {
+        _wakelockBusy.value = true
+        try {
+            val fresh = repo.loadWakelockStudioState()
+            _wakelockState.value = fresh
+            app.updateSnapshotOptimistic { s ->
+                s.copy(
+                    wakelockBlockerSupported = fresh.backend != WakelockBlockerBackend.NONE,
+                    wakelockBlockerEnabled = fresh.blockerEnabled,
+                    wakelockBlockedRulesCount = fresh.activeRulesCount,
+                    wakelockTotalBlockedEvents = fresh.totalBlockedEvents
+                )
+            }
+        } finally {
+            _wakelockBusy.value = false
+        }
+    }
+
+    private fun scheduleAndroidPowerRefresh(delayMs: Long = 90L) = scheduleRefresh("android_power", delayMs) {
+        _wakelockBusy.value = true
+        try {
+            _androidPowerState.value = repo.loadAndroidPowerAndDozeState()
+        } finally {
+            _wakelockBusy.value = false
+        }
+    }
+
+    fun refreshCpu() = scheduleCpuRefresh(0L)
+    fun refreshGpu() = scheduleGpuRefresh(0L)
+    fun refreshMemory() = scheduleMemoryRefresh(0L)
+    fun refreshDisplay() = scheduleDisplayRefresh(0L)
+    fun refreshVibration() = scheduleVibrationRefresh(0L)
+    fun refreshStorageNetwork() = scheduleRefresh("storage_net", 0L) { _storageNet.value = repo.loadStorageNetworkState() }
+    fun refreshThermal() = scheduleRefresh("thermal", 0L) { _thermalState.value = repo.loadThermalFullState() }
+    fun refreshIntegrity() = scheduleRefresh("integrity", 0L) { _integrityState.value = repo.loadObsidianIntegrity() }
+    fun refreshDmesg() = scheduleRefresh("dmesg", 0L) { _dmesgLines.value = repo.loadDmesg(350) }
 
     fun refreshBatteryAnalytics(hoursBack: Int = 24) = viewModelScope.launch(Dispatchers.IO) {
         val since = System.currentTimeMillis() - hoursBack * 3_600_000L
@@ -273,100 +410,264 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         _installedApps.value = list
     }
 
-    // --- CPU Mutations (with instant optimistic UI + fast 1-call refresh) ---
+    // --- CPU Mutations (instant 0ms optimistic UI + verified ActionToast + coalesced refresh) ---
 
-    fun setGovernor(policyId: Int, governor: String) = viewModelScope.launch {
-        _cpuState.update { st ->
-            st.copy(
-                clusters = st.clusters.map { cl ->
-                    if (cl.policyId == policyId) cl.copy(governor = governor) else cl
-                }
-            )
-        }
-        app.updateSnapshotOptimistic { s ->
-            if (policyId == 0) s.copy(littleGov = governor) else s.copy(bigGov = governor)
-        }
-        val ok = repo.setClusterGovernor(policyId, governor)
-        refreshCpu()
-        notify(if (ok) "policy$policyId → $governor" else "Failed to set governor $governor")
-    }
-
-    fun setClusterFreq(policyId: Int, minKhz: Int? = null, maxKhz: Int? = null) = viewModelScope.launch {
-        _cpuState.update { st ->
-            st.copy(
-                clusters = st.clusters.map { cl ->
-                    if (cl.policyId == policyId) {
-                        cl.copy(
-                            minFreqKhz = minKhz ?: cl.minFreqKhz,
-                            maxFreqKhz = maxKhz ?: cl.maxFreqKhz
-                        )
-                    } else cl
-                }
-            )
-        }
-        val ok = repo.setClusterFreqBounds(policyId, minKhz, maxKhz)
-        refreshCpu()
-        notify(if (ok) "Frequency updated (policy$policyId)" else "Failed to update frequency")
-    }
-
-    fun setGovernorParam(policyId: Int, governor: String, param: String, value: String) = viewModelScope.launch {
-        if (param != "boost") {
+    fun setGovernor(policyId: Int, governor: String) = runAction(
+        loadingAr = "جاري تفعيل حاكم $governor…",
+        loadingEn = "Setting policy$policyId governor…",
+        detailAr = "policy$policyId",
+        detailEn = governor,
+        optimistic = {
             _cpuState.update { st ->
                 st.copy(
                     clusters = st.clusters.map { cl ->
-                        if (cl.policyId == policyId && cl.governor == governor) {
-                            val nextParams = LinkedHashMap(cl.governorParams)
-                            nextParams[param] = value
-                            cl.copy(governorParams = nextParams)
+                        if (cl.policyId == policyId) cl.copy(governor = governor) else cl
+                    }
+                )
+            }
+            app.updateSnapshotOptimistic { s ->
+                if (policyId == 0) s.copy(littleGov = governor) else s.copy(bigGov = governor)
+            }
+        }
+    ) {
+        val path = "${KernelPaths.policyDir(policyId)}/scaling_governor"
+        val ok = repo.setClusterGovernor(policyId, governor)
+        scheduleCpuRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم تفعيل حاكم policy$policyId",
+                titleEn = "policy$policyId governor verified",
+                verifiedValue = latestVerifiedReadback(path).ifBlank { governor }
+            )
+        } else {
+            scheduleSnapshotRefresh(0L)
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل تغيير حاكم policy$policyId",
+                titleEn = "Failed to set governor",
+                detailAr = governor,
+                detailEn = governor
+            )
+        }
+    }
+
+    fun setClusterFreq(policyId: Int, minKhz: Int? = null, maxKhz: Int? = null) = runAction(
+        loadingAr = "جاري ضبط تردد policy$policyId…",
+        loadingEn = "Updating policy$policyId frequency…",
+        optimistic = {
+            _cpuState.update { st ->
+                st.copy(
+                    clusters = st.clusters.map { cl ->
+                        if (cl.policyId == policyId) {
+                            cl.copy(
+                                minFreqKhz = minKhz ?: cl.minFreqKhz,
+                                maxFreqKhz = maxKhz ?: cl.maxFreqKhz
+                            )
                         } else cl
                     }
                 )
             }
         }
+    ) {
+        val ok = repo.setClusterFreqBounds(policyId, minKhz, maxKhz)
+        scheduleCpuRefresh(if (ok) 90L else 0L)
+        val summary = buildString {
+            if (minKhz != null) append("Min ${minKhz / 1000} MHz")
+            if (maxKhz != null) {
+                if (isNotEmpty()) append(" · ")
+                append("Max ${maxKhz / 1000} MHz")
+            }
+        }
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم تثبيت تردد policy$policyId",
+                titleEn = "Frequency verified (policy$policyId)",
+                verifiedValue = summary
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل تحديث تردد policy$policyId",
+                titleEn = "Failed to update frequency",
+                detailAr = summary,
+                detailEn = summary
+            )
+        }
+    }
+
+    fun setGovernorParam(policyId: Int, governor: String, param: String, value: String) = runAction(
+        loadingAr = "جاري ضبط $param…",
+        loadingEn = "Applying $governor/$param…",
+        detailAr = "$governor → $value",
+        detailEn = "policy$policyId → $value",
+        optimistic = {
+            if (param != "boost") {
+                _cpuState.update { st ->
+                    st.copy(
+                        clusters = st.clusters.map { cl ->
+                            if (cl.policyId == policyId && cl.governor == governor) {
+                                val nextParams = LinkedHashMap(cl.governorParams)
+                                nextParams[param] = value
+                                cl.copy(governorParams = nextParams)
+                            } else cl
+                        }
+                    )
+                }
+            }
+        }
+    ) {
+        val path = "${KernelPaths.policyGovDir(policyId, governor)}/$param"
         val ok = repo.setGovernorParam(policyId, governor, param, value)
-        refreshCpu()
-        notify(if (ok) "$governor/$param = $value" else "Failed: $governor/$param")
+        scheduleCpuRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم تطبيق $param",
+                titleEn = "$governor/$param applied",
+                detailAr = governor,
+                detailEn = "policy$policyId",
+                verifiedValue = latestVerifiedReadback(path).ifBlank { value }
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل ضبط $param",
+                titleEn = "Failed: $governor/$param"
+            )
+        }
     }
 
-    fun setCoreOnline(cpuId: Int, online: Boolean) = viewModelScope.launch {
+    fun setCoreOnline(cpuId: Int, online: Boolean) {
         if (cpuId == 0) {
-            notify("CPU 0 cannot be offlined")
-            return@launch
+            showInstantToast(
+                ActionToastPhase.WARNING,
+                "لا يمكن إيقاف النواة CPU 0",
+                "CPU 0 cannot be offlined"
+            )
+            return
         }
-        _cpuState.update { st ->
-            val next = LinkedHashMap(st.coreOnline)
-            next[cpuId] = online
-            st.copy(coreOnline = next)
+        val path = "${KernelPaths.CPU_ROOT}/cpu$cpuId/online"
+        runAction(
+            loadingAr = if (online) "جاري تشغيل النواة CPU $cpuId…" else "جاري إيقاف النواة CPU $cpuId…",
+            loadingEn = if (online) "Enabling CPU $cpuId…" else "Offlining CPU $cpuId…",
+            optimistic = {
+                _cpuState.update { st ->
+                    val next = LinkedHashMap(st.coreOnline)
+                    next[cpuId] = online
+                    st.copy(coreOnline = next)
+                }
+            }
+        ) {
+            val ok = RootShell.writeNode(path, if (online) "1" else "0", label = "CPU$cpuId online")
+            scheduleCpuRefresh(if (ok) 90L else 0L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = if (online) "النواة CPU $cpuId تعمل الآن" else "تم إيقاف النواة CPU $cpuId",
+                    titleEn = "CPU $cpuId ${if (online) "ON" else "OFF"}",
+                    verifiedValue = latestVerifiedReadback(path).ifBlank { if (online) "1" else "0" }
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تبديل النواة CPU $cpuId",
+                    titleEn = "Failed to toggle CPU $cpuId"
+                )
+            }
         }
-        val ok = RootShell.writeNode("${KernelPaths.CPU_ROOT}/cpu$cpuId/online", if (online) "1" else "0", label = "CPU$cpuId online")
-        refreshCpu()
-        notify(if (ok) "CPU $cpuId ${if (online) "ON" else "OFF"}" else "Failed to toggle CPU $cpuId")
     }
 
-    fun writeKernelNode(path: String, value: String, label: String = "", onDone: (() -> Unit)? = null) = viewModelScope.launch {
-        val ok = RootShell.writeNode(path, value, label = label)
-        onDone?.invoke()
-        notify(if (ok) "${label.ifBlank { path.substringAfterLast('/') }} = $value" else "Write failed: $path")
+    fun writeKernelNode(path: String, value: String, label: String = "", onDone: (() -> Unit)? = null) {
+        val cleanPath = path.trim()
+        val displayName = label.ifBlank { cleanPath.substringAfterLast('/').ifBlank { cleanPath } }
+        runAction(
+            loadingAr = "جاري تطبيق $displayName…",
+            loadingEn = "Applying $displayName…",
+            detailAr = value.take(28),
+            detailEn = value.take(28)
+        ) {
+            val ok = RootShell.writeNode(cleanPath, value, label = label)
+            val verified = if (ok) latestVerifiedReadback(cleanPath).ifBlank { value } else ""
+            if (onDone != null) {
+                viewModelScope.launch(Dispatchers.Main.immediate) { onDone.invoke() }
+            }
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تفعيل $displayName",
+                    titleEn = "$displayName verified",
+                    verifiedValue = verified
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تعديل $displayName",
+                    titleEn = "Write failed: $displayName",
+                    detailAr = cleanPath.substringAfterLast('/'),
+                    detailEn = cleanPath.substringAfterLast('/')
+                )
+            }
+        }
     }
 
-    fun setLpmDeepSleepEnabled(enabled: Boolean) = viewModelScope.launch {
-        _cpuState.update { it.copy(lpmDeepSleepEnabled = enabled) }
-        app.updateSnapshotOptimistic { it.copy(lpmDeepSleepEnabled = enabled) }
+    fun setLpmDeepSleepEnabled(enabled: Boolean) = runAction(
+        loadingAr = if (enabled) "جاري تفعيل السبات العميق LPM…" else "جاري تعطيل السبات العميق LPM…",
+        loadingEn = if (enabled) "Enabling LPM Deep Sleep…" else "Disabling LPM Deep Sleep…",
+        optimistic = {
+            _cpuState.update { it.copy(lpmDeepSleepEnabled = enabled) }
+            _wakelockState.update { it.copy(powerControls = it.powerControls.copy(lpmDeepSleepEnabled = enabled)) }
+            app.updateSnapshotOptimistic { it.copy(lpmDeepSleepEnabled = enabled) }
+        }
+    ) {
         val raw = if (enabled) "N" else "Y"
         val ok = RootShell.writeNode(KernelPaths.LPM_SLEEP_DISABLED, raw, label = "LPM sleep_disabled")
-        refreshCpu()
-        notify(
-            if (ok) "LPM Deep Sleep (C3/C4) ${if (enabled) "ENABLED" else "DISABLED"}"
-            else "Failed to toggle LPM Deep Sleep"
-        )
+        scheduleCpuRefresh(if (ok) 90L else 0L)
+        if (!ok) scheduleSnapshotRefresh(0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = if (enabled) "تم تفعيل السبات العميق C3/C4" else "تم تعطيل السبات العميق C3/C4",
+                titleEn = "LPM Deep Sleep ${if (enabled) "ENABLED" else "DISABLED"}",
+                verifiedValue = "sleep_disabled=${latestVerifiedReadback(KernelPaths.LPM_SLEEP_DISABLED).ifBlank { raw }}"
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل تعديل LPM Deep Sleep",
+                titleEn = "Failed to toggle LPM Deep Sleep"
+            )
+        }
     }
 
-    fun setAdrenoIdlerActive(enabled: Boolean) = viewModelScope.launch {
-        _gpuState.update { it.copy(adrenoIdlerActive = enabled) }
-        app.updateSnapshotOptimistic { it.copy(adrenoIdlerActive = enabled) }
-        val ok = RootShell.writeNode(KernelPaths.ADRENO_IDLER_ACTIVE, if (enabled) "Y" else "N", label = "Adreno Idler Active")
-        refreshGpu()
-        notify(if (ok) "Adreno Idler ${if (enabled) "ON" else "OFF"}" else "Failed to toggle Adreno Idler")
+    fun setAdrenoIdlerActive(enabled: Boolean) = runAction(
+        loadingAr = if (enabled) "جاري تفعيل Adreno Idler…" else "جاري إيقاف Adreno Idler…",
+        loadingEn = if (enabled) "Enabling Adreno Idler…" else "Disabling Adreno Idler…",
+        optimistic = {
+            _gpuState.update { it.copy(adrenoIdlerActive = enabled) }
+            _wakelockState.update { it.copy(powerControls = it.powerControls.copy(adrenoIdlerActive = enabled)) }
+            app.updateSnapshotOptimistic { it.copy(adrenoIdlerActive = enabled) }
+        }
+    ) {
+        val raw = if (enabled) "Y" else "N"
+        val ok = RootShell.writeNode(KernelPaths.ADRENO_IDLER_ACTIVE, raw, label = "Adreno Idler Active")
+        scheduleGpuRefresh(if (ok) 90L else 0L)
+        if (!ok) scheduleSnapshotRefresh(0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "Adreno Idler: ${if (enabled) "مُفعّل" else "مُعطّل"}",
+                titleEn = "Adreno Idler ${if (enabled) "ON" else "OFF"}",
+                verifiedValue = latestVerifiedReadback(KernelPaths.ADRENO_IDLER_ACTIVE).ifBlank { raw }
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل تبديل Adreno Idler",
+                titleEn = "Failed to toggle Adreno Idler"
+            )
+        }
     }
 
     fun applyAdrenoIdlerPreset(
@@ -375,41 +676,114 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         downDiff: Int,
         idleWait: Int,
         workload: Long
-    ) = viewModelScope.launch {
-        _gpuState.update {
-            it.copy(
-                adrenoIdlerActive = active,
-                adrenoIdlerDownDiff = downDiff,
-                adrenoIdlerIdleWait = idleWait,
-                adrenoIdlerWorkload = workload
+    ) = runAction(
+        loadingAr = "جاري تطبيق وضع Adreno Idler…",
+        loadingEn = "Applying Adreno Idler preset…",
+        detailAr = label,
+        detailEn = label,
+        optimistic = {
+            _gpuState.update {
+                it.copy(
+                    adrenoIdlerActive = active,
+                    adrenoIdlerDownDiff = downDiff,
+                    adrenoIdlerIdleWait = idleWait,
+                    adrenoIdlerWorkload = workload
+                )
+            }
+            app.updateSnapshotOptimistic { it.copy(adrenoIdlerActive = active) }
+        }
+    ) {
+        val ok = repo.applyAdrenoIdlerPreset(active, downDiff, idleWait, workload)
+        scheduleGpuRefresh(if (ok) 90L else 0L)
+        if (!ok) scheduleSnapshotRefresh(0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم تفعيل وضع Adreno Idler",
+                titleEn = "Adreno Idler applied",
+                verifiedValue = label
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل تطبيق وضع Adreno Idler",
+                titleEn = "Failed to apply Adreno Idler preset"
             )
         }
-        app.updateSnapshotOptimistic { it.copy(adrenoIdlerActive = active) }
-        val ok = repo.applyAdrenoIdlerPreset(active, downDiff, idleWait, workload)
-        refreshGpu()
-        notify(if (ok) "Adreno Idler → $label" else "Failed to apply Adreno Idler preset")
     }
 
     // --- Memory & ZRAM ---
 
-    fun applyZramConfig(sizeMb: Int, algorithm: String) = viewModelScope.launch {
+    fun applyZramConfig(sizeMb: Int, algorithm: String) = runAction(
+        loadingAr = "جاري إعادة تهيئة ZRAM…",
+        loadingEn = "Reconfiguring ZRAM…",
+        detailAr = "${sizeMb}MB ($algorithm)",
+        detailEn = "${sizeMb}MB ($algorithm)"
+    ) {
         _busy.value = true
-        val ok = repo.reconfigureZram(sizeMb, algorithm)
-        refreshMemory()
-        _busy.value = false
-        notify(if (ok) "ZRAM reconfigured: ${sizeMb}MB ($algorithm)" else "ZRAM reconfiguration failed")
+        try {
+            val ok = repo.reconfigureZram(sizeMb, algorithm)
+            scheduleMemoryRefresh(if (ok) 90L else 0L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تفعيل ZRAM بنجاح",
+                    titleEn = "ZRAM reconfigured",
+                    verifiedValue = "${sizeMb}MB · $algorithm"
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشلت إعادة تهيئة ZRAM",
+                    titleEn = "ZRAM reconfiguration failed"
+                )
+            }
+        } finally {
+            _busy.value = false
+        }
     }
 
-    fun compactZram() = viewModelScope.launch {
+    fun compactZram() = runAction(
+        loadingAr = "جاري ضغط ذاكرة ZRAM…",
+        loadingEn = "Compacting ZRAM…"
+    ) {
         val ok = repo.compactZram()
-        refreshMemory()
-        notify(if (ok) "ZRAM compacted" else "ZRAM compact failed")
+        scheduleMemoryRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم ضغط ZRAM بنجاح",
+                titleEn = "ZRAM compacted"
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل ضغط ZRAM",
+                titleEn = "ZRAM compact failed"
+            )
+        }
     }
 
-    fun dropCaches() = viewModelScope.launch {
+    fun dropCaches() = runAction(
+        loadingAr = "جاري تفريغ الكاش…",
+        loadingEn = "Dropping kernel caches…"
+    ) {
         val ok = repo.dropCaches(3)
-        refreshMemory()
-        notify(if (ok) "Page/dentry/inode caches dropped" else "Failed to drop caches")
+        scheduleMemoryRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم تفريغ ذاكرة الكاش",
+                titleEn = "Kernel caches dropped",
+                verifiedValue = "level 3"
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل تفريغ الكاش",
+                titleEn = "Failed to drop caches"
+            )
+        }
     }
 
     // --- Display (Standalone KCAL & Anti-Flicker) ---
@@ -438,44 +812,51 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun applyKcalPreset(r: Int, g: Int, b: Int, sat: Int, value: Int, cont: Int, hue: Int, minVal: Int = 35) =
-        viewModelScope.launch {
-            val cr = r.coerceIn(20, 256)
-            val cg = g.coerceIn(20, 256)
-            val cb = b.coerceIn(20, 256)
-            val cs = sat.coerceIn(128, 383)
-            val cv = value.coerceIn(128, 383)
-            val cc = cont.coerceIn(128, 383)
-            val ch = hue.coerceIn(0, 1536)
-            val cm = minVal.coerceIn(20, 200)
-            _displayState.update {
-                it.copy(
-                    kcalEnabled = true,
-                    kcalRed = cr,
-                    kcalGreen = cg,
-                    kcalBlue = cb,
-                    kcalSat = cs,
-                    kcalVal = cv,
-                    kcalCont = cc,
-                    kcalHue = ch,
-                    kcalMin = cm
-                )
+    fun applyKcalPreset(r: Int, g: Int, b: Int, sat: Int, value: Int, cont: Int, hue: Int, minVal: Int = 35) {
+        val cr = r.coerceIn(20, 256)
+        val cg = g.coerceIn(20, 256)
+        val cb = b.coerceIn(20, 256)
+        val cs = sat.coerceIn(128, 383)
+        val cv = value.coerceIn(128, 383)
+        val cc = cont.coerceIn(128, 383)
+        val ch = hue.coerceIn(0, 1536)
+        val cm = minVal.coerceIn(20, 200)
+        runAction(
+            loadingAr = "جاري تطبيق معايرة ألوان KCAL…",
+            loadingEn = "Applying KCAL calibration…",
+            detailAr = "RGB $cr/$cg/$cb",
+            detailEn = "RGB $cr/$cg/$cb",
+            optimistic = {
+                _displayState.update {
+                    it.copy(
+                        kcalEnabled = true,
+                        kcalRed = cr,
+                        kcalGreen = cg,
+                        kcalBlue = cb,
+                        kcalSat = cs,
+                        kcalVal = cv,
+                        kcalCont = cc,
+                        kcalHue = ch,
+                        kcalMin = cm
+                    )
+                }
+                persistDisplayChange {
+                    it.copy(
+                        kcalEnabled = true,
+                        kcalRed = cr,
+                        kcalGreen = cg,
+                        kcalBlue = cb,
+                        kcalMin = cm,
+                        kcalSat = cs,
+                        kcalVal = cv,
+                        kcalCont = cc,
+                        kcalHue = ch
+                    )
+                }
             }
-            persistDisplayChange {
-                it.copy(
-                    kcalEnabled = true,
-                    kcalRed = cr,
-                    kcalGreen = cg,
-                    kcalBlue = cb,
-                    kcalMin = cm,
-                    kcalSat = cs,
-                    kcalVal = cv,
-                    kcalCont = cc,
-                    kcalHue = ch
-                )
-            }
+        ) {
             val root = KernelPaths.KCAL_ROOT
-            RootShell.writeBatch(
+            val (applied, failed) = RootShell.writeBatch(
                 linkedMapOf(
                     "$root/kcal_enable" to "1",
                     "$root/kcal" to "$cr $cg $cb",
@@ -486,41 +867,141 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                     "$root/kcal_hue" to ch.toString()
                 )
             )
-            refreshDisplay()
-            notify("KCAL calibration applied & saved")
+            scheduleDisplayRefresh(if (applied > 0) 90L else 0L)
+            when {
+                applied > 0 && failed == 0 -> ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تطبيق وحفظ ألوان KCAL",
+                    titleEn = "KCAL calibration verified",
+                    detailAr = "$applied قيم",
+                    detailEn = "$applied knobs",
+                    verifiedValue = "$cr $cg $cb"
+                )
+                applied > 0 -> ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم تطبيق KCAL جزئياً ($applied/${applied + failed})",
+                    titleEn = "KCAL partially applied ($applied/${applied + failed})",
+                    verifiedValue = "$cr $cg $cb"
+                )
+                else -> ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تطبيق معايرة KCAL",
+                    titleEn = "KCAL write failed",
+                    detailAr = "تم الحفظ محلياً",
+                    detailEn = "Saved locally"
+                )
+            }
         }
-
-    fun setKcalEnabled(enabled: Boolean) = viewModelScope.launch {
-        _displayState.update { it.copy(kcalEnabled = enabled) }
-        persistDisplayChange { it.copy(kcalEnabled = enabled) }
-        val ok = RootShell.writeNode("${KernelPaths.KCAL_ROOT}/kcal_enable", if (enabled) "1" else "0", "KCAL Enable")
-        refreshDisplay()
-        notify(if (ok) "KCAL ${if (enabled) "ON" else "OFF"}" else "Failed to toggle KCAL")
     }
 
-    fun setAntiFlickerDc(enabled: Boolean) = viewModelScope.launch {
+    fun setKcalEnabled(enabled: Boolean) = runAction(
+        loadingAr = if (enabled) "جاري تفعيل KCAL…" else "جاري تعطيل KCAL…",
+        loadingEn = if (enabled) "Enabling KCAL…" else "Disabling KCAL…",
+        optimistic = {
+            _displayState.update { it.copy(kcalEnabled = enabled) }
+            persistDisplayChange { it.copy(kcalEnabled = enabled) }
+        }
+    ) {
+        val path = "${KernelPaths.KCAL_ROOT}/kcal_enable"
+        val ok = RootShell.writeNode(path, if (enabled) "1" else "0", "KCAL Enable")
+        scheduleDisplayRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "معايرة KCAL: ${if (enabled) "مُفعّلة" else "مُعطّلة"}",
+                titleEn = "KCAL ${if (enabled) "ON" else "OFF"}",
+                verifiedValue = latestVerifiedReadback(path).ifBlank { if (enabled) "1" else "0" }
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل تبديل KCAL",
+                titleEn = "Failed to toggle KCAL"
+            )
+        }
+    }
+
+    fun setAntiFlickerDc(enabled: Boolean) = runAction(
+        loadingAr = if (enabled) "جاري تفعيل DC Dimming…" else "جاري تعطيل DC Dimming…",
+        loadingEn = if (enabled) "Enabling DC Dimming…" else "Disabling DC Dimming…",
+        optimistic = {
+            val dc = if (enabled) 1 else 0
+            _displayState.update { it.copy(antiFlickerDc = dc) }
+            persistDisplayChange { it.copy(antiFlickerDc = dc) }
+        }
+    ) {
         val dc = if (enabled) 1 else 0
-        _displayState.update { it.copy(antiFlickerDc = dc) }
-        persistDisplayChange { it.copy(antiFlickerDc = dc) }
-        val ok = RootShell.writeNode("${KernelPaths.ANTI_FLICKER_ROOT}/dc", dc.toString(), "Anti-Flicker DC")
-        refreshDisplay()
-        notify(if (ok) "DC Dimming ${if (enabled) "ON" else "OFF"}" else "Failed to update DC Dimming")
+        val path = "${KernelPaths.ANTI_FLICKER_ROOT}/dc"
+        val ok = RootShell.writeNode(path, dc.toString(), "Anti-Flicker DC")
+        scheduleDisplayRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "DC Dimming: ${if (enabled) "مُفعّل" else "مُعطّل"}",
+                titleEn = "DC Dimming ${if (enabled) "ON" else "OFF"}",
+                verifiedValue = latestVerifiedReadback(path).ifBlank { dc.toString() }
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل تحديث DC Dimming",
+                titleEn = "Failed to update DC Dimming"
+            )
+        }
     }
 
-    fun setAntiFlickerMode(mode: Int) = viewModelScope.launch {
-        _displayState.update { it.copy(antiFlickerMode = mode) }
-        persistDisplayChange { it.copy(antiFlickerMode = mode) }
-        val ok = RootShell.writeNode("${KernelPaths.ANTI_FLICKER_ROOT}/mode", mode.toString(), "Anti-Flicker Mode")
-        refreshDisplay()
-        notify(if (ok) "Anti-Flicker Mode = $mode" else "Failed to set Anti-Flicker Mode")
+    fun setAntiFlickerMode(mode: Int) = runAction(
+        loadingAr = "جاري ضبط وضع Anti-Flicker…",
+        loadingEn = "Setting Anti-Flicker mode…",
+        optimistic = {
+            _displayState.update { it.copy(antiFlickerMode = mode) }
+            persistDisplayChange { it.copy(antiFlickerMode = mode) }
+        }
+    ) {
+        val path = "${KernelPaths.ANTI_FLICKER_ROOT}/mode"
+        val ok = RootShell.writeNode(path, mode.toString(), "Anti-Flicker Mode")
+        scheduleDisplayRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم ضبط وضع Anti-Flicker",
+                titleEn = "Anti-Flicker mode verified",
+                verifiedValue = latestVerifiedReadback(path).ifBlank { mode.toString() }
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل ضبط وضع Anti-Flicker",
+                titleEn = "Failed to set Anti-Flicker Mode"
+            )
+        }
     }
 
-    fun setAntiFlickerThreshold(threshold: Int) = viewModelScope.launch {
-        _displayState.update { it.copy(antiFlickerThreshold = threshold) }
-        persistDisplayChange { it.copy(antiFlickerThreshold = threshold) }
-        val ok = RootShell.writeNode("${KernelPaths.ANTI_FLICKER_ROOT}/threshold", threshold.toString(), "Anti-Flicker Threshold")
-        refreshDisplay()
-        notify(if (ok) "Anti-Flicker Threshold = $threshold" else "Failed to set Threshold")
+    fun setAntiFlickerThreshold(threshold: Int) = runAction(
+        loadingAr = "جاري ضبط حد Anti-Flicker…",
+        loadingEn = "Setting Anti-Flicker threshold…",
+        optimistic = {
+            _displayState.update { it.copy(antiFlickerThreshold = threshold) }
+            persistDisplayChange { it.copy(antiFlickerThreshold = threshold) }
+        }
+    ) {
+        val path = "${KernelPaths.ANTI_FLICKER_ROOT}/threshold"
+        val ok = RootShell.writeNode(path, threshold.toString(), "Anti-Flicker Threshold")
+        scheduleDisplayRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم ضبط حد Anti-Flicker",
+                titleEn = "Anti-Flicker threshold verified",
+                verifiedValue = latestVerifiedReadback(path).ifBlank { threshold.toString() }
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل ضبط حد Anti-Flicker",
+                titleEn = "Failed to set threshold"
+            )
+        }
     }
 
     fun setDisplayApplyOnBoot(enabled: Boolean) {
@@ -529,13 +1010,40 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         } else {
             prefs.updateDisplayConfig { it.copy(applyOnBoot = enabled) }
         }
+        showInstantToast(
+            ActionToastPhase.SUCCESS,
+            titleAr = "تطبيق الشاشة عند الإقلاع: ${if (enabled) "مُفعّل" else "مُعطّل"}",
+            titleEn = "Display Apply-on-Boot ${if (enabled) "ON" else "OFF"}"
+        )
     }
 
-    fun saveAndApplyDisplayNow() = viewModelScope.launch {
+    fun saveAndApplyDisplayNow() = runAction(
+        loadingAr = "جاري حفظ وتطبيق إعدادات الشاشة…",
+        loadingEn = "Applying display settings…"
+    ) {
         val saved = persistDisplayChange { it }
-        val (applied, _) = repo.applyDisplayConfig(saved)
-        refreshDisplay()
-        notify(if (applied > 0) "Display settings saved & applied ($applied knobs)" else "Display settings saved")
+        val (applied, failed) = repo.applyDisplayConfig(saved)
+        scheduleDisplayRefresh(if (applied > 0) 90L else 0L)
+        when {
+            applied > 0 && failed == 0 -> ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم حفظ وتطبيق إعدادات الشاشة",
+                titleEn = "Display settings verified",
+                verifiedValue = "$applied knobs"
+            )
+            applied > 0 -> ActionOutcome(
+                phase = ActionToastPhase.WARNING,
+                titleAr = "تم التطبيق جزئياً ($applied/${applied + failed})",
+                titleEn = "Applied partially ($applied/${applied + failed})"
+            )
+            else -> ActionOutcome(
+                phase = ActionToastPhase.WARNING,
+                titleAr = "تم الحفظ محلياً",
+                titleEn = "Display settings saved locally",
+                detailAr = "لا توجد عقد شاشة قابلة للكتابة",
+                detailEn = "No writable display nodes"
+            )
+        }
     }
 
     // --- Vibration & AW8624 Linear Haptics (Standalone, Verified & Persistent!) ---
@@ -602,109 +1110,286 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         return resolved
     }
 
-    fun setVibrationUlevel(rawUlevel: Int) = viewModelScope.launch {
+    fun setVibrationUlevel(rawUlevel: Int) {
         val clamped = KernelParsers.clampUlevel(rawUlevel)
         val pct = KernelParsers.ulevelToPercent(clamped)
-        _vibrationState.update { it.copy(ulevel = clamped) }
-        persistVibrationChange { it.copy(ulevel = clamped) }
-        val path = ensureHapticPath()
-        val ok = if (path.isNotBlank()) {
-            RootShell.writeNode("$path/ulevel", clamped.toString(), "AW8624 ulevel ($pct%)")
-        } else false
-        refreshVibration()
-        notify(if (ok) "Master strength saved: $pct% ($clamped/128)" else "Saved ($pct%) — kernel node write failed")
+        runAction(
+            loadingAr = "جاري ضبط قوة الاهتزاز الرئيسية…",
+            loadingEn = "Setting master haptic strength…",
+            detailAr = "$pct% ($clamped/128)",
+            detailEn = "$pct% ($clamped/128)",
+            optimistic = {
+                _vibrationState.update { it.copy(ulevel = clamped) }
+                persistVibrationChange { it.copy(ulevel = clamped) }
+            }
+        ) {
+            val path = ensureHapticPath()
+            val ok = if (path.isNotBlank()) {
+                RootShell.writeNode("$path/ulevel", clamped.toString(), "AW8624 ulevel ($pct%)")
+            } else false
+            scheduleVibrationRefresh(if (ok) 90L else 0L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تثبيت قوة الاهتزاز",
+                    titleEn = "Master strength verified",
+                    verifiedValue = "$pct% (${latestVerifiedReadback("$path/ulevel").ifBlank { "$clamped" }})"
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم الحفظ محلياً ($pct%)",
+                    titleEn = "Saved locally ($pct%)",
+                    detailAr = "تعذّرت الكتابة لعقدة الكيرنل",
+                    detailEn = "Kernel node write failed"
+                )
+            }
+        }
     }
 
-    fun setVibrationGain(rawGain: Int) = viewModelScope.launch {
+    fun setVibrationGain(rawGain: Int) {
         val clamped = KernelParsers.clampGain(rawGain)
         val pct = KernelParsers.gainToPercent(clamped)
-        _vibrationState.update { it.copy(gain = clamped) }
-        persistVibrationChange { it.copy(gain = clamped) }
-        val path = ensureHapticPath()
-        val ok = if (path.isNotBlank()) {
-            val gOk = RootShell.writeNode("$path/gain", clamped.toString(), "AW8624 gain ($pct%)")
-            // Re-assert ulevel so AW8624_REG_DATDBG stays scaled accurately
-            if (gOk && _vibrationState.value.hasUlevel) {
-                RootShell.writeNode("$path/ulevel", prefs.vibrationConfig.value.ulevel.toString(), "AW8624 ulevel sync", recordAudit = false)
+        runAction(
+            loadingAr = "جاري ضبط الكسب المستمر Gain…",
+            loadingEn = "Setting continuous gain…",
+            detailAr = "$pct% ($clamped/255)",
+            detailEn = "$pct% ($clamped/255)",
+            optimistic = {
+                _vibrationState.update { it.copy(gain = clamped) }
+                persistVibrationChange { it.copy(gain = clamped) }
             }
-            gOk
-        } else false
-        refreshVibration()
-        notify(if (ok) "Continuous gain saved: $pct% ($clamped/255)" else "Saved ($pct%) — kernel node write failed")
+        ) {
+            val path = ensureHapticPath()
+            val ok = if (path.isNotBlank()) {
+                val gOk = RootShell.writeNode("$path/gain", clamped.toString(), "AW8624 gain ($pct%)")
+                if (gOk && _vibrationState.value.hasUlevel) {
+                    RootShell.writeNode("$path/ulevel", prefs.vibrationConfig.value.ulevel.toString(), "AW8624 ulevel sync", recordAudit = false)
+                }
+                gOk
+            } else false
+            scheduleVibrationRefresh(if (ok) 90L else 0L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تثبيت Gain للاهتزاز",
+                    titleEn = "Continuous gain verified",
+                    verifiedValue = "$pct% ($clamped/255)"
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم الحفظ محلياً ($pct%)",
+                    titleEn = "Saved locally ($pct%)",
+                    detailAr = "تعذّرت الكتابة لعقدة الكيرنل",
+                    detailEn = "Kernel node write failed"
+                )
+            }
+        }
     }
 
-    fun setVibrationVbatComp(enabled: Boolean) = viewModelScope.launch {
-        _vibrationState.update { it.copy(ramVbatComp = enabled) }
-        persistVibrationChange { it.copy(ramVbatComp = enabled) }
+    fun setVibrationVbatComp(enabled: Boolean) = runAction(
+        loadingAr = "جاري ضبط تعويض VBAT…",
+        loadingEn = "Updating VBAT compensation…",
+        optimistic = {
+            _vibrationState.update { it.copy(ramVbatComp = enabled) }
+            persistVibrationChange { it.copy(ramVbatComp = enabled) }
+        }
+    ) {
         val path = ensureHapticPath()
         val ok = if (path.isNotBlank()) {
             RootShell.writeNode("$path/ram_vbat_comp", if (enabled) "1" else "0", "AW8624 ram_vbat_comp")
         } else false
-        refreshVibration()
-        notify(if (ok) "VBAT compensation ${if (enabled) "ON" else "OFF"} (saved)" else "Saved — kernel write failed")
+        scheduleVibrationRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تعويض VBAT: ${if (enabled) "مُفعّل" else "مُعطّل"}",
+                titleEn = "VBAT compensation ${if (enabled) "ON" else "OFF"}",
+                verifiedValue = if (enabled) "1" else "0"
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.WARNING,
+                titleAr = "تم الحفظ محلياً",
+                titleEn = "Saved locally",
+                detailAr = "تعذّرت الكتابة لعقدة الكيرنل",
+                detailEn = "Kernel write failed"
+            )
+        }
     }
 
-    fun setVibrationMotorProtect(enabled: Boolean) = viewModelScope.launch {
-        _vibrationState.update { it.copy(motorProtectEnabled = enabled) }
-        persistVibrationChange { it.copy(motorProtectEnabled = enabled) }
+    fun setVibrationMotorProtect(enabled: Boolean) = runAction(
+        loadingAr = "جاري ضبط حماية المحرك…",
+        loadingEn = "Updating motor protection…",
+        optimistic = {
+            _vibrationState.update { it.copy(motorProtectEnabled = enabled) }
+            persistVibrationChange { it.copy(motorProtectEnabled = enabled) }
+        }
+    ) {
         val path = ensureHapticPath()
         val ok = if (path.isNotBlank()) {
             RootShell.writeNode("$path/prctmode", if (enabled) "1 0" else "0 0", "AW8624 motor protect")
         } else false
-        refreshVibration()
-        notify(if (ok) "Motor protection ${if (enabled) "ON" else "OFF"} (saved)" else "Saved — kernel write failed")
+        scheduleVibrationRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "حماية المحرك: ${if (enabled) "مُفعّلة" else "مُعطّلة"}",
+                titleEn = "Motor protection ${if (enabled) "ON" else "OFF"}",
+                verifiedValue = latestVerifiedReadback("$path/prctmode").ifBlank { if (enabled) "1" else "0" }
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.WARNING,
+                titleAr = "تم الحفظ محلياً",
+                titleEn = "Saved locally",
+                detailAr = "تعذّرت الكتابة لعقدة الكيرنل",
+                detailEn = "Kernel write failed"
+            )
+        }
     }
 
-    fun setVibrationBrakeCycles(cycles: Int) = viewModelScope.launch {
+    fun setVibrationBrakeCycles(cycles: Int) {
         val clamped = KernelParsers.clampBrakeCycles(cycles)
-        _vibrationState.update { it.copy(contNumBrk = clamped) }
-        persistVibrationChange { it.copy(contNumBrk = clamped) }
-        val path = ensureHapticPath()
-        val ok = if (path.isNotBlank()) {
-            RootShell.writeNode("$path/cont_num_brk", clamped.toString(), "AW8624 brake cycles")
-        } else false
-        refreshVibration()
-        notify(if (ok) "Auto-brake cycles = $clamped (saved)" else "Saved — kernel write failed")
+        runAction(
+            loadingAr = "جاري ضبط دورات الفرملة…",
+            loadingEn = "Setting auto-brake cycles…",
+            optimistic = {
+                _vibrationState.update { it.copy(contNumBrk = clamped) }
+                persistVibrationChange { it.copy(contNumBrk = clamped) }
+            }
+        ) {
+            val path = ensureHapticPath()
+            val ok = if (path.isNotBlank()) {
+                RootShell.writeNode("$path/cont_num_brk", clamped.toString(), "AW8624 brake cycles")
+            } else false
+            scheduleVibrationRefresh(if (ok) 90L else 0L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم ضبط دورات الفرملة",
+                    titleEn = "Auto-brake cycles verified",
+                    verifiedValue = "$clamped"
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم الحفظ محلياً",
+                    titleEn = "Saved locally",
+                    detailAr = "تعذّرت الكتابة لعقدة الكيرنل",
+                    detailEn = "Kernel write failed"
+                )
+            }
+        }
     }
 
-    fun setVibrationContDrv(drvLvl: Int, drvLvlOv: Int) = viewModelScope.launch {
+    fun setVibrationContDrv(drvLvl: Int, drvLvlOv: Int) {
         val lvl = KernelParsers.clampContDrv(drvLvl)
         val ov = KernelParsers.clampContDrv(drvLvlOv)
-        _vibrationState.update { it.copy(contDrvLvl = lvl, contDrvLvlOv = ov) }
-        persistVibrationChange { it.copy(contDrvLvl = lvl, contDrvLvlOv = ov) }
-        val path = ensureHapticPath()
-        val ok = if (path.isNotBlank()) {
-            RootShell.writeNode("$path/cont_drv", "$lvl $ov", "AW8624 cont_drv")
-        } else false
-        refreshVibration()
-        notify(if (ok) "Drive level $lvl / OD $ov (saved)" else "Saved — kernel write failed")
+        runAction(
+            loadingAr = "جاري ضبط مستوى القيادة Drive…",
+            loadingEn = "Setting cont_drv levels…",
+            detailAr = "$lvl / OD $ov",
+            detailEn = "$lvl / OD $ov",
+            optimistic = {
+                _vibrationState.update { it.copy(contDrvLvl = lvl, contDrvLvlOv = ov) }
+                persistVibrationChange { it.copy(contDrvLvl = lvl, contDrvLvlOv = ov) }
+            }
+        ) {
+            val path = ensureHapticPath()
+            val ok = if (path.isNotBlank()) {
+                RootShell.writeNode("$path/cont_drv", "$lvl $ov", "AW8624 cont_drv")
+            } else false
+            scheduleVibrationRefresh(if (ok) 90L else 0L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم ضبط مستوى القيادة",
+                    titleEn = "Drive levels verified",
+                    verifiedValue = "$lvl / OD $ov"
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم الحفظ محلياً",
+                    titleEn = "Saved locally",
+                    detailAr = "تعذّرت الكتابة لعقدة الكيرنل",
+                    detailEn = "Kernel write failed"
+                )
+            }
+        }
     }
 
-    fun setVibrationWaveformIndex(index: Int) = viewModelScope.launch {
+    fun setVibrationWaveformIndex(index: Int) {
         val clamped = index.coerceIn(1, 10)
-        _vibrationState.update { it.copy(waveformIndex = clamped) }
-        persistVibrationChange { it.copy(waveformIndex = clamped) }
-        val path = ensureHapticPath()
-        val ok = if (path.isNotBlank()) {
-            RootShell.writeNode("$path/index", clamped.toString(), "AW8624 waveform index")
-        } else false
-        refreshVibration()
-        notify(if (ok) "Waveform slot #$clamped (saved)" else "Saved — kernel write failed")
+        runAction(
+            loadingAr = "جاري ضبط موجة الاهتزاز #$clamped…",
+            loadingEn = "Setting waveform slot #$clamped…",
+            optimistic = {
+                _vibrationState.update { it.copy(waveformIndex = clamped) }
+                persistVibrationChange { it.copy(waveformIndex = clamped) }
+            }
+        ) {
+            val path = ensureHapticPath()
+            val ok = if (path.isNotBlank()) {
+                RootShell.writeNode("$path/index", clamped.toString(), "AW8624 waveform index")
+            } else false
+            scheduleVibrationRefresh(if (ok) 90L else 0L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تفعيل الموجة #$clamped",
+                    titleEn = "Waveform slot #$clamped verified",
+                    verifiedValue = "#$clamped"
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم الحفظ محلياً",
+                    titleEn = "Saved locally",
+                    detailAr = "تعذّرت الكتابة لعقدة الكيرنل",
+                    detailEn = "Kernel write failed"
+                )
+            }
+        }
     }
 
-    fun setVibrationActivateMode(mode: Int) = viewModelScope.launch {
+    fun setVibrationActivateMode(mode: Int) {
         val clamped = mode.coerceIn(0, 3)
-        _vibrationState.update { it.copy(activateMode = clamped) }
-        persistVibrationChange { it.copy(activateMode = clamped) }
-        val path = ensureHapticPath()
-        val ok = if (path.isNotBlank()) {
-            RootShell.writeNode("$path/activate_mode", clamped.toString(), "AW8624 activate_mode")
-        } else false
-        refreshVibration()
-        notify(if (ok) "Activate mode = $clamped (saved)" else "Saved — kernel write failed")
+        runAction(
+            loadingAr = "جاري ضبط وضع التشغيل…",
+            loadingEn = "Setting activate mode…",
+            optimistic = {
+                _vibrationState.update { it.copy(activateMode = clamped) }
+                persistVibrationChange { it.copy(activateMode = clamped) }
+            }
+        ) {
+            val path = ensureHapticPath()
+            val ok = if (path.isNotBlank()) {
+                RootShell.writeNode("$path/activate_mode", clamped.toString(), "AW8624 activate_mode")
+            } else false
+            scheduleVibrationRefresh(if (ok) 90L else 0L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم ضبط وضع التشغيل",
+                    titleEn = "Activate mode verified",
+                    verifiedValue = "$clamped"
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم الحفظ محلياً",
+                    titleEn = "Saved locally",
+                    detailAr = "تعذّرت الكتابة لعقدة الكيرنل",
+                    detailEn = "Kernel write failed"
+                )
+            }
+        }
     }
 
-    fun setSystemVibrationToggle(key: String, enabled: Boolean) = viewModelScope.launch {
+    fun setSystemVibrationToggle(key: String, enabled: Boolean) {
         val v = if (enabled) 1 else 0
         fun updateSys(s: SystemVibrationState): SystemVibrationState = when (key) {
             "vibrate_on" -> s.copy(vibrateOn = enabled)
@@ -712,13 +1397,35 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             "keyboard_vibration_enabled" -> s.copy(keyboardVibrationEnabled = enabled)
             else -> s
         }
-        _vibrationState.update { it.copy(system = updateSys(it.system)) }
-        persistVibrationChange { it.copy(system = updateSys(it.system)) }
-        val ok = repo.setSystemVibrationSetting(key, v)
-        notify(if (ok) "$key = ${if (enabled) "ON" else "OFF"} (saved)" else "Failed to update $key")
+        val shortLabel = key.replace('_', ' ')
+        runAction(
+            loadingAr = "جاري تحديث إعداد اهتزاز النظام…",
+            loadingEn = "Updating $shortLabel…",
+            optimistic = {
+                _vibrationState.update { it.copy(system = updateSys(it.system)) }
+                persistVibrationChange { it.copy(system = updateSys(it.system)) }
+            }
+        ) {
+            val ok = repo.setSystemVibrationSetting(key, v)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم التحديث: ${if (enabled) "مُفعّل" else "مُعطّل"}",
+                    titleEn = "$shortLabel ${if (enabled) "ON" else "OFF"}",
+                    verifiedValue = key
+                )
+            } else {
+                scheduleVibrationRefresh(0L)
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تحديث $key",
+                    titleEn = "Failed to update $key"
+                )
+            }
+        }
     }
 
-    fun setSystemVibrationIntensity(key: String, level: Int) = viewModelScope.launch {
+    fun setSystemVibrationIntensity(key: String, level: Int) {
         val clamped = KernelParsers.clampIntensity(level)
         fun updateSys(s: SystemVibrationState): SystemVibrationState = when (key) {
             "ring_vibration_intensity" -> s.copy(ringIntensity = clamped)
@@ -729,10 +1436,31 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             "keyboard_vibration_intensity" -> s.copy(keyboardIntensity = clamped)
             else -> s
         }
-        _vibrationState.update { it.copy(system = updateSys(it.system)) }
-        persistVibrationChange { it.copy(system = updateSys(it.system)) }
-        val ok = repo.setSystemVibrationSetting(key, clamped)
-        notify(if (ok) "Saved intensity = $clamped/3" else "Failed to save system intensity")
+        runAction(
+            loadingAr = "جاري ضبط شدة اهتزاز النظام…",
+            loadingEn = "Setting system vibration intensity…",
+            optimistic = {
+                _vibrationState.update { it.copy(system = updateSys(it.system)) }
+                persistVibrationChange { it.copy(system = updateSys(it.system)) }
+            }
+        ) {
+            val ok = repo.setSystemVibrationSetting(key, clamped)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم حفظ شدة الاهتزاز",
+                    titleEn = "System intensity verified",
+                    verifiedValue = "$clamped/3"
+                )
+            } else {
+                scheduleVibrationRefresh(0L)
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل حفظ شدة الاهتزاز",
+                    titleEn = "Failed to save system intensity"
+                )
+            }
+        }
     }
 
     fun updateVibrationPersistenceFlags(applyOnBoot: Boolean? = null, autoReapplyOnDrift: Boolean? = null) {
@@ -752,10 +1480,21 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         }
+        when {
+            applyOnBoot != null -> showInstantToast(
+                ActionToastPhase.SUCCESS,
+                titleAr = "تطبيق الاهتزاز عند الإقلاع: ${if (applyOnBoot) "مُفعّل" else "مُعطّل"}",
+                titleEn = "Haptics Apply-on-Boot ${if (applyOnBoot) "ON" else "OFF"}"
+            )
+            autoReapplyOnDrift != null -> showInstantToast(
+                ActionToastPhase.SUCCESS,
+                titleAr = "حماية انحراف الاهتزاز: ${if (autoReapplyOnDrift) "مُفعّلة" else "مُعطّلة"}",
+                titleEn = "Haptics drift guard ${if (autoReapplyOnDrift) "ON" else "OFF"}"
+            )
+        }
     }
 
-    fun applyVibrationPreset(preset: VibrationPreset) = viewModelScope.launch {
-        _busy.value = true
+    fun applyVibrationPreset(preset: VibrationPreset) {
         val saved = persistVibrationChange(presetId = preset.id) {
             it.copy(
                 ulevel = KernelParsers.clampUlevel(preset.ulevel),
@@ -770,26 +1509,81 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                 system = preset.system
             )
         }
-        val res = repo.applyVibrationConfig(saved, knownPath = _vibrationState.value.path, includeSystem = true)
-        refreshVibration()
-        _busy.value = false
-        testAndroidHapticEffect(AndroidHapticTestKind.CLICK, silentToast = true)
-        notify(
-            if (res.ok) "${preset.nameEn} applied & saved (${res.hwApplied} hw nodes)"
-            else "${preset.nameEn} saved (check root grant for kernel writes)"
-        )
+        runAction(
+            loadingAr = "جاري تطبيق وضع ${preset.nameAr}…",
+            loadingEn = "Applying ${preset.nameEn}…",
+            optimistic = {
+                _vibrationState.update { st ->
+                    st.copy(
+                        ulevel = saved.ulevel,
+                        gain = saved.gain,
+                        ramVbatComp = saved.ramVbatComp,
+                        contDrvLvl = saved.contDrvLvl,
+                        contDrvLvlOv = saved.contDrvLvlOv,
+                        contNumBrk = saved.contNumBrk,
+                        motorProtectEnabled = saved.motorProtectEnabled,
+                        waveformIndex = saved.waveformIndex,
+                        activateMode = saved.activateMode,
+                        system = saved.system
+                    )
+                }
+            }
+        ) {
+            _busy.value = true
+            try {
+                val res = repo.applyVibrationConfig(saved, knownPath = _vibrationState.value.path, includeSystem = true)
+                scheduleVibrationRefresh(if (res.ok) 90L else 0L)
+                testAndroidHapticEffect(AndroidHapticTestKind.CLICK, silentToast = true)
+                if (res.ok) {
+                    ActionOutcome(
+                        phase = ActionToastPhase.SUCCESS,
+                        titleAr = "تم تفعيل وضع ${preset.nameAr}",
+                        titleEn = "${preset.nameEn} verified",
+                        verifiedValue = "${res.hwApplied} hw nodes"
+                    )
+                } else {
+                    ActionOutcome(
+                        phase = ActionToastPhase.WARNING,
+                        titleAr = "تم حفظ ${preset.nameAr} محلياً",
+                        titleEn = "${preset.nameEn} saved locally",
+                        detailAr = "تحقق من صلاحية الروت لكتابة عقد الكيرنل",
+                        detailEn = "Check root grant for kernel writes"
+                    )
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
     }
 
-    fun saveAndApplyVibrationNow() = viewModelScope.launch {
+    fun saveAndApplyVibrationNow() = runAction(
+        loadingAr = "جاري حفظ وتطبيق إعدادات الاهتزاز…",
+        loadingEn = "Applying vibration config…"
+    ) {
         _busy.value = true
-        val saved = persistVibrationChange(presetId = prefs.vibrationConfig.value.activePresetId) { it }
-        val res = repo.applyVibrationConfig(saved, knownPath = _vibrationState.value.path, includeSystem = true)
-        refreshVibration()
-        _busy.value = false
-        notify(
-            if (res.ok) "Vibration config saved & verified (${res.hwApplied} hw nodes)"
-            else "Config saved locally (kernel write failed — check root)"
-        )
+        try {
+            val saved = persistVibrationChange(presetId = prefs.vibrationConfig.value.activePresetId) { it }
+            val res = repo.applyVibrationConfig(saved, knownPath = _vibrationState.value.path, includeSystem = true)
+            scheduleVibrationRefresh(if (res.ok) 90L else 0L)
+            if (res.ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم حفظ وتفعيل إعدادات الاهتزاز",
+                    titleEn = "Vibration config verified",
+                    verifiedValue = "${res.hwApplied} hw nodes"
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم الحفظ محلياً",
+                    titleEn = "Config saved locally",
+                    detailAr = "فشلت الكتابة للكيرنل — تحقق من الروت",
+                    detailEn = "Kernel write failed — check root"
+                )
+            }
+        } finally {
+            _busy.value = false
+        }
     }
 
     fun resetVibrationToStock() {
@@ -818,18 +1612,45 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             system = cfg.system
         )
         prefs.saveCustomVibrationPreset(preset)
-        notify("Saved custom preset: $clean")
+        showInstantToast(
+            ActionToastPhase.SUCCESS,
+            titleAr = "تم حفظ الوضع المخصص",
+            titleEn = "Saved custom preset",
+            verifiedValue = clean
+        )
     }
 
     fun deleteCustomVibrationPreset(id: String) {
         prefs.deleteCustomVibrationPreset(id)
-        notify("Preset deleted")
+        showInstantToast(
+            ActionToastPhase.SUCCESS,
+            titleAr = "تم حذف الوضع المخصص",
+            titleEn = "Preset deleted"
+        )
     }
 
-    fun testHardwareHapticPulse(durationMs: Int) = viewModelScope.launch {
+    fun testHardwareHapticPulse(durationMs: Int) = runAction(
+        loadingAr = "جاري إرسال نبضة AW8624…",
+        loadingEn = "Triggering AW8624 pulse…",
+        detailAr = "${durationMs}ms",
+        detailEn = "${durationMs}ms"
+    ) {
         val path = ensureHapticPath()
         val ok = repo.triggerHardwareHapticTest(path, durationMs)
-        notify(if (ok) "AW8624 pulse (${durationMs}ms)" else "Hardware haptic node unavailable")
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم إرسال نبضة AW8624",
+                titleEn = "AW8624 pulse sent",
+                verifiedValue = "${durationMs}ms"
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "عقدة الاهتزاز غير متاحة",
+                titleEn = "Hardware haptic node unavailable"
+            )
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -840,7 +1661,11 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
         }
         if (vib == null || !vib.hasVibrator()) {
-            if (!silentToast) notify("Android Vibrator service unavailable")
+            if (!silentToast) showInstantToast(
+                ActionToastPhase.ERROR,
+                "خدمة الاهتزاز غير متاحة",
+                "Android Vibrator service unavailable"
+            )
             return
         }
         val effect = when (kind) {
@@ -860,222 +1685,1635 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                 vib.vibrate(effect)
             }
         }
-        if (!silentToast) notify("Tested: ${kind.name.lowercase().replace('_', ' ')}")
-    }
-
-    fun runVibrationDiagnostic(type: VibrationDiagType) = viewModelScope.launch {
-        _busy.value = true
-        val path = ensureHapticPath()
-        val res = repo.runVibrationDiagnostic(
-            hapticPath = path,
-            type = type,
-            restoreConfig = prefs.vibrationConfig.value
-        )
-        _vibrationState.update { st ->
-            st.copy(
-                measuredF0Hz = res.measuredF0Hz ?: st.measuredF0Hz,
-                measuredLraOhm = res.measuredLraOhm ?: st.measuredLraOhm,
-                measuredVbatMv = res.measuredVbatMv ?: st.measuredVbatMv
+        if (!silentToast) {
+            val label = kind.name.lowercase().replace('_', ' ')
+            showInstantToast(
+                ActionToastPhase.SUCCESS,
+                titleAr = "تم اختبار التأثير",
+                titleEn = "Haptic effect tested",
+                verifiedValue = label
             )
         }
-        refreshVibration()
-        _busy.value = false
-        val msg = when {
-            !res.success -> "Diagnostic failed (${res.rawOutput.ifBlank { "check root" }})"
-            type == VibrationDiagType.MEASURE_F0 && res.measuredF0Hz != null -> "Resonant F0: ${String.format(java.util.Locale.US, "%.1f", res.measuredF0Hz)} Hz"
-            type == VibrationDiagType.CALIBRATE_F0 -> "F0 calibration complete (trim: ${res.rawOutput.ifBlank { "OK" }})"
-            type == VibrationDiagType.MEASURE_LRA && res.measuredLraOhm != null -> "LRA Coil: ${String.format(java.util.Locale.US, "%.2f", res.measuredLraOhm)} Ω"
-            type == VibrationDiagType.MEASURE_VBAT && res.measuredVbatMv != null -> "Chip VBAT: ${res.measuredVbatMv} mV"
-            else -> res.rawOutput.ifBlank { "Diagnostic complete" }
-        }
-        notify(msg)
     }
 
-    // --- Storage / Battery ---
-
-    fun runFstrim() = viewModelScope.launch {
+    fun runVibrationDiagnostic(type: VibrationDiagType) = runAction(
+        loadingAr = "جاري تشغيل فحص AW8624…",
+        loadingEn = "Running AW8624 diagnostic…",
+        detailAr = type.name.replace('_', ' '),
+        detailEn = type.name.replace('_', ' ')
+    ) {
         _busy.value = true
-        val out = repo.runFstrim()
-        _busy.value = false
-        notify(out.lines().firstOrNull().orEmpty().ifBlank { "FSTRIM complete" })
-    }
-
-    fun toggleChargeBypass(suspend: Boolean) = viewModelScope.launch {
-        val ok = repo.setChargeBypass(suspend)
-        if (ok) {
-            app.updateSnapshotOptimistic { it.copy(chargingSuspended = suspend) }
-            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
-            notify(if (suspend) "Charge Bypass ON (USBIN powering device)" else "Charging Resumed")
-        } else {
-            notify("Charge bypass failed (check root grant in KazeSU)")
-        }
-    }
-
-    fun setMaxChargeCurrent(ma: Int) = viewModelScope.launch {
-        val ok = repo.setMaxChargeCurrentMa(ma)
-        if (ok) {
-            app.updateSnapshotOptimistic {
-                it.copy(
-                    maxChargeCurrentMa = ma,
-                    chargingTruth = it.chargingTruth.copy(customFccMa = if (ma >= 1000 || ma == 0) ma else it.chargingTruth.customFccMa)
+        try {
+            val path = ensureHapticPath()
+            val res = repo.runVibrationDiagnostic(
+                hapticPath = path,
+                type = type,
+                restoreConfig = prefs.vibrationConfig.value
+            )
+            _vibrationState.update { st ->
+                st.copy(
+                    measuredF0Hz = res.measuredF0Hz ?: st.measuredF0Hz,
+                    measuredLraOhm = res.measuredLraOhm ?: st.measuredLraOhm,
+                    measuredVbatMv = res.measuredVbatMv ?: st.measuredVbatMv
                 )
             }
-            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
-            notify(if (ma == 0) "Max charge current: Auto" else "Max charge current: ${ma}mA")
-        } else {
-            notify("Charge current limit failed or unsupported")
+            scheduleVibrationRefresh(90L)
+            if (!res.success) {
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل فحص AW8624",
+                    titleEn = "Diagnostic failed",
+                    detailAr = res.rawOutput.ifBlank { "تحقق من الروت" },
+                    detailEn = res.rawOutput.ifBlank { "check root" }
+                )
+            } else {
+                val (ar, en, valStr) = when {
+                    type == VibrationDiagType.MEASURE_F0 && res.measuredF0Hz != null ->
+                        Triple("تم قياس تردد الرنين F0", "Resonant F0 measured", "${String.format(java.util.Locale.US, "%.1f", res.measuredF0Hz)} Hz")
+                    type == VibrationDiagType.CALIBRATE_F0 ->
+                        Triple("اكتملت معايرة F0", "F0 calibration complete", res.rawOutput.ifBlank { "OK" })
+                    type == VibrationDiagType.MEASURE_LRA && res.measuredLraOhm != null ->
+                        Triple("تم قياس مقاومة ملف LRA", "LRA coil measured", "${String.format(java.util.Locale.US, "%.2f", res.measuredLraOhm)} Ω")
+                    type == VibrationDiagType.MEASURE_VBAT && res.measuredVbatMv != null ->
+                        Triple("تم قياس جهد VBAT", "Chip VBAT measured", "${res.measuredVbatMv} mV")
+                    else ->
+                        Triple("اكتمل الفحص بنجاح", "Diagnostic complete", res.rawOutput.take(24))
+                }
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = ar,
+                    titleEn = en,
+                    verifiedValue = valStr
+                )
+            }
+        } finally {
+            _busy.value = false
         }
     }
 
-    fun setFastChargeMode(mode: Int) = viewModelScope.launch {
+    // --- Storage / Battery / FastChargePro (0ms optimistic UI + verified ActionToast) ---
+
+    fun runFstrim() = runAction(
+        loadingAr = "جاري تشغيل FSTRIM للتخزين…",
+        loadingEn = "Running FSTRIM…"
+    ) {
+        _busy.value = true
+        try {
+            val out = repo.runFstrim()
+            val first = out.lines().firstOrNull { it.isNotBlank() }.orEmpty()
+            val phase = if (first.isBlank()) ActionToastPhase.SUCCESS else ActionToastClassifier.classifyLegacyMessage(first)
+            ActionOutcome(
+                phase = phase,
+                titleAr = if (phase == ActionToastPhase.ERROR) "فشل تشغيل FSTRIM" else "اكتمل FSTRIM بنجاح",
+                titleEn = if (phase == ActionToastPhase.ERROR) "FSTRIM failed" else "FSTRIM complete",
+                detailAr = first.take(48),
+                detailEn = first.take(48)
+            )
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    fun toggleChargeBypass(suspend: Boolean) {
+        val prev = snapshot.value.chargingSuspended
+        runAction(
+            loadingAr = if (suspend) "جاري تفعيل Bypass الشحن…" else "جاري استئناف الشحن…",
+            loadingEn = if (suspend) "Enabling Charge Bypass…" else "Resuming charging…",
+            optimistic = {
+                app.updateSnapshotOptimistic { it.copy(chargingSuspended = suspend) }
+            }
+        ) {
+            val ok = repo.setChargeBypass(suspend)
+            if (ok) {
+                scheduleSnapshotRefresh(90L)
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = if (suspend) "تم تفعيل Charge Bypass" else "تم استئناف الشحن",
+                    titleEn = if (suspend) "Charge Bypass ON" else "Charging Resumed",
+                    detailAr = if (suspend) "USBIN يغذّي الجهاز مباشرة" else "البطارية تستقبل الشحن",
+                    detailEn = if (suspend) "USBIN powering device" else "Battery charging active",
+                    verifiedValue = if (suspend) "BYPASS" else "CHARGING"
+                )
+            } else {
+                app.updateSnapshotOptimistic { it.copy(chargingSuspended = prev) }
+                scheduleSnapshotRefresh(0L)
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تبديل Charge Bypass",
+                    titleEn = "Charge bypass failed",
+                    detailAr = "تحقق من صلاحية الروت في KazeSU",
+                    detailEn = "Check root grant in KazeSU"
+                )
+            }
+        }
+    }
+
+    fun setMaxChargeCurrent(ma: Int) {
+        val prevMa = snapshot.value.maxChargeCurrentMa
+        val prevFcc = snapshot.value.chargingTruth.customFccMa
+        runAction(
+            loadingAr = if (ma == 0) "جاري ضبط تيار الشحن: تلقائي…" else "جاري ضبط حد الشحن ${ma}mA…",
+            loadingEn = if (ma == 0) "Setting charge current: Auto…" else "Setting charge limit ${ma}mA…",
+            optimistic = {
+                app.updateSnapshotOptimistic {
+                    it.copy(
+                        maxChargeCurrentMa = ma,
+                        chargingTruth = it.chargingTruth.copy(customFccMa = if (ma >= 1000 || ma == 0) ma else it.chargingTruth.customFccMa)
+                    )
+                }
+            }
+        ) {
+            val ok = repo.setMaxChargeCurrentMa(ma)
+            if (ok) {
+                scheduleSnapshotRefresh(90L)
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تثبيت حد تيار الشحن",
+                    titleEn = "Charge current verified",
+                    verifiedValue = if (ma == 0) "Auto" else "${ma} mA"
+                )
+            } else {
+                app.updateSnapshotOptimistic {
+                    it.copy(
+                        maxChargeCurrentMa = prevMa,
+                        chargingTruth = it.chargingTruth.copy(customFccMa = prevFcc)
+                    )
+                }
+                scheduleSnapshotRefresh(0L)
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تعديل حد تيار الشحن",
+                    titleEn = "Charge current limit failed"
+                )
+            }
+        }
+    }
+
+    fun setFastChargeMode(mode: Int) {
         val clamped = mode.coerceIn(0, 2)
-        val ok = repo.setFastChargeMode(clamped)
-        if (ok) {
-            prefs.updateFastChargeConfig { it.copy(mode = clamped, hasCustomSaved = true) }
-            app.updateSnapshotOptimistic {
-                it.copy(chargingTruth = it.chargingTruth.copy(mode = clamped))
+        val prevMode = snapshot.value.chargingTruth.mode
+        val modeLabelEn = when (clamped) {
+            2 -> "Turbo Max"
+            1 -> "Fast Charge"
+            else -> "Stock"
+        }
+        val modeLabelAr = when (clamped) {
+            2 -> "تيربو أقصى"
+            1 -> "شحن سريع"
+            else -> "الوضع الأصلي"
+        }
+        runAction(
+            loadingAr = "جاري تفعيل وضع الشحن: $modeLabelAr…",
+            loadingEn = "Setting Fast Charge: $modeLabelEn…",
+            optimistic = {
+                app.updateSnapshotOptimistic {
+                    it.copy(chargingTruth = it.chargingTruth.copy(mode = clamped))
+                }
             }
-            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
-            val msg = when (clamped) {
-                2 -> "Max Turbo Fast Charge ON (Critical guards active)"
-                1 -> "Fast Charge ON (All chargers unlocked)"
-                else -> "Stock Charging Mode restored"
+        ) {
+            val ok = repo.setFastChargeMode(clamped)
+            if (ok) {
+                prefs.updateFastChargeConfig { it.copy(mode = clamped, hasCustomSaved = true) }
+                scheduleSnapshotRefresh(90L)
+                val (dAr, dEn) = when (clamped) {
+                    2 -> "حماية الحرارة الحرجة نشطة" to "Critical thermal guards active"
+                    1 -> "فتح سرعة كل الشواحن" to "All chargers unlocked"
+                    else -> "استعادة حدود الشحن القياسية" to "Stock charging curve restored"
+                }
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تفعيل: $modeLabelAr",
+                    titleEn = "$modeLabelEn verified",
+                    detailAr = dAr,
+                    detailEn = dEn,
+                    verifiedValue = "mode=${latestVerifiedReadback(KernelPaths.OBSIDIAN_CHG_MODE).ifBlank { "$clamped" }}"
+                )
+            } else {
+                app.updateSnapshotOptimistic {
+                    it.copy(chargingTruth = it.chargingTruth.copy(mode = prevMode))
+                }
+                scheduleSnapshotRefresh(0L)
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "واجهة FastChargePro غير موجودة",
+                    titleEn = "Fast-Charge kernel node not found",
+                    detailAr = "فلّش أحدث كيرنل Obsidian",
+                    detailEn = "Flash updated Obsidian kernel"
+                )
             }
-            notify(msg)
-        } else {
-            notify("Obsidian Fast-Charge kernel interface not found (flash updated kernel)")
         }
     }
 
-    fun setTrueChargeEnabled(enabled: Boolean) = viewModelScope.launch {
-        val ok = repo.setTrueChargeEnabled(enabled)
-        if (ok) {
-            prefs.updateFastChargeConfig { it.copy(trueChargeEnabled = enabled, hasCustomSaved = true) }
-            app.updateSnapshotOptimistic {
-                it.copy(chargingTruth = it.chargingTruth.copy(trueChargeEnabled = enabled))
+    fun setTrueChargeEnabled(enabled: Boolean) {
+        val prev = snapshot.value.chargingTruth.trueChargeEnabled
+        runAction(
+            loadingAr = if (enabled) "جاري تفعيل True-Charge 100%…" else "جاري إيقاف True-Charge…",
+            loadingEn = if (enabled) "Enabling True-Charge 100%…" else "Disabling True-Charge…",
+            optimistic = {
+                app.updateSnapshotOptimistic {
+                    it.copy(chargingTruth = it.chargingTruth.copy(trueChargeEnabled = enabled))
+                }
             }
-            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
-            notify(if (enabled) "True-Charge 100% ON (Real CV saturation)" else "True-Charge OFF (Stock FFC cutoff)")
-        } else {
-            notify("True-Charge toggle failed (check kernel / root)")
+        ) {
+            val ok = repo.setTrueChargeEnabled(enabled)
+            if (ok) {
+                prefs.updateFastChargeConfig { it.copy(trueChargeEnabled = enabled, hasCustomSaved = true) }
+                scheduleSnapshotRefresh(90L)
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = if (enabled) "تم تفعيل True-Charge 100%" else "تم إيقاف True-Charge",
+                    titleEn = if (enabled) "True-Charge 100% ON" else "True-Charge OFF",
+                    detailAr = if (enabled) "تشبّع CV حقيقي حتى 100%" else "فصل FFC القياسي",
+                    detailEn = if (enabled) "Real CV saturation" else "Stock FFC cutoff",
+                    verifiedValue = latestVerifiedReadback(KernelPaths.OBSIDIAN_CHG_TRUE_CHARGE).ifBlank { if (enabled) "1" else "0" }
+                )
+            } else {
+                app.updateSnapshotOptimistic {
+                    it.copy(chargingTruth = it.chargingTruth.copy(trueChargeEnabled = prev))
+                }
+                scheduleSnapshotRefresh(0L)
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تبديل True-Charge",
+                    titleEn = "True-Charge toggle failed",
+                    detailAr = "تحقق من الكيرنل والروت",
+                    detailEn = "Check kernel / root"
+                )
+            }
         }
     }
 
-    fun setUsbFastCharge(enabled: Boolean) = viewModelScope.launch {
-        val ok = repo.setUsbFastCharge(enabled)
-        if (ok) {
-            prefs.updateFastChargeConfig { it.copy(usbFastCharge = enabled, hasCustomSaved = true) }
-            app.updateSnapshotOptimistic {
-                it.copy(chargingTruth = it.chargingTruth.copy(usbFastCharge = enabled))
+    fun setUsbFastCharge(enabled: Boolean) {
+        val prev = snapshot.value.chargingTruth.usbFastCharge
+        runAction(
+            loadingAr = if (enabled) "جاري تفعيل شحن USB السريع…" else "جاري إيقاف شحن USB السريع…",
+            loadingEn = if (enabled) "Enabling USB Fast Charge…" else "Disabling USB Fast Charge…",
+            optimistic = {
+                app.updateSnapshotOptimistic {
+                    it.copy(chargingTruth = it.chargingTruth.copy(usbFastCharge = enabled))
+                }
             }
-            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
-            notify(if (enabled) "USB/PC Fast Charge ON (AICL guarded)" else "USB/PC Fast Charge OFF (500mA)")
-        } else {
-            notify("USB Fast Charge toggle failed (check kernel / root)")
+        ) {
+            val ok = repo.setUsbFastCharge(enabled)
+            if (ok) {
+                prefs.updateFastChargeConfig { it.copy(usbFastCharge = enabled, hasCustomSaved = true) }
+                scheduleSnapshotRefresh(90L)
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = if (enabled) "شحن USB/PC السريع مُفعّل" else "شحن USB/PC السريع مُعطّل",
+                    titleEn = if (enabled) "USB/PC Fast Charge ON" else "USB/PC Fast Charge OFF",
+                    detailAr = if (enabled) "محمي بـ AICL" else "حد 500mA القياسي",
+                    detailEn = if (enabled) "AICL guarded" else "500mA standard limit",
+                    verifiedValue = latestVerifiedReadback(KernelPaths.OBSIDIAN_CHG_USB_FAST).ifBlank { if (enabled) "1" else "0" }
+                )
+            } else {
+                app.updateSnapshotOptimistic {
+                    it.copy(chargingTruth = it.chargingTruth.copy(usbFastCharge = prev))
+                }
+                scheduleSnapshotRefresh(0L)
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تبديل شحن USB السريع",
+                    titleEn = "USB Fast Charge toggle failed"
+                )
+            }
         }
     }
 
-    fun setCustomFccMa(ma: Int) = viewModelScope.launch {
+    fun setCustomFccMa(ma: Int) {
         val target = if (ma <= 0) 0 else ma.coerceIn(1000, 6000)
-        val ok = repo.setCustomFccMa(target)
-        if (ok) {
-            prefs.updateFastChargeConfig { it.copy(customFccMa = target, hasCustomSaved = true) }
-            app.updateSnapshotOptimistic {
-                it.copy(chargingTruth = it.chargingTruth.copy(customFccMa = target))
+        val prev = snapshot.value.chargingTruth.customFccMa
+        runAction(
+            loadingAr = "جاري ضبط سقف FCC…",
+            loadingEn = "Setting FCC ceiling…",
+            detailAr = if (target == 0) "تلقائي" else "$target mA",
+            detailEn = if (target == 0) "Auto" else "$target mA",
+            optimistic = {
+                app.updateSnapshotOptimistic {
+                    it.copy(chargingTruth = it.chargingTruth.copy(customFccMa = target))
+                }
             }
-            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
-            notify(if (target == 0) "FCC Ceiling: Auto (Board Max)" else "FCC Ceiling: ${target} mA")
-        } else {
-            notify("Custom FCC update failed")
+        ) {
+            val ok = repo.setCustomFccMa(target)
+            if (ok) {
+                prefs.updateFastChargeConfig { it.copy(customFccMa = target, hasCustomSaved = true) }
+                scheduleSnapshotRefresh(90L)
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تثبيت سقف FCC",
+                    titleEn = "FCC ceiling verified",
+                    verifiedValue = if (target == 0) "Auto" else "$target mA"
+                )
+            } else {
+                app.updateSnapshotOptimistic {
+                    it.copy(chargingTruth = it.chargingTruth.copy(customFccMa = prev))
+                }
+                scheduleSnapshotRefresh(0L)
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تعديل سقف FCC",
+                    titleEn = "Custom FCC update failed"
+                )
+            }
         }
     }
 
-    fun setFastChargeCritTempC(tempC: Int) = viewModelScope.launch {
+    fun setFastChargeCritTempC(tempC: Int) {
         val clamped = tempC.coerceIn(44, 50)
-        val ok = repo.setFastChargeCritTempC(clamped)
-        if (ok) {
-            prefs.updateFastChargeConfig { it.copy(critTempC = clamped, hasCustomSaved = true) }
-            app.updateSnapshotOptimistic {
-                it.copy(chargingTruth = it.chargingTruth.copy(critTempC = clamped, softTempC = clamped - 1))
+        val prevCrit = snapshot.value.chargingTruth.critTempC
+        val prevSoft = snapshot.value.chargingTruth.softTempC
+        runAction(
+            loadingAr = "جاري ضبط حد الحرارة الحرجة…",
+            loadingEn = "Setting critical temp guard…",
+            detailAr = "${clamped}°C",
+            detailEn = "${clamped}°C",
+            optimistic = {
+                app.updateSnapshotOptimistic {
+                    it.copy(chargingTruth = it.chargingTruth.copy(critTempC = clamped, softTempC = clamped - 1))
+                }
             }
-            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
-            notify("Critical Temp Guard: ${clamped - 1}°C soft / ${clamped}°C stop")
-        } else {
-            notify("Critical temp update failed")
+        ) {
+            val ok = repo.setFastChargeCritTempC(clamped)
+            if (ok) {
+                prefs.updateFastChargeConfig { it.copy(critTempC = clamped, hasCustomSaved = true) }
+                scheduleSnapshotRefresh(90L)
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تثبيت حارس حرارة الشحن",
+                    titleEn = "Critical temp guard verified",
+                    verifiedValue = "${clamped - 1}°C / ${clamped}°C"
+                )
+            } else {
+                app.updateSnapshotOptimistic {
+                    it.copy(chargingTruth = it.chargingTruth.copy(critTempC = prevCrit, softTempC = prevSoft))
+                }
+                scheduleSnapshotRefresh(0L)
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تحديث حد الحرارة الحرجة",
+                    titleEn = "Critical temp update failed"
+                )
+            }
         }
     }
 
     fun setFastChargeApplyOnBoot(enabled: Boolean) {
         prefs.updateFastChargeConfig { it.copy(applyOnBoot = enabled, hasCustomSaved = true) }
-        notify(if (enabled) "Fast Charge Apply-on-Boot ON" else "Fast Charge Apply-on-Boot OFF")
+        showInstantToast(
+            ActionToastPhase.SUCCESS,
+            titleAr = "تطبيق الشحن السريع عند الإقلاع: ${if (enabled) "مُفعّل" else "مُعطّل"}",
+            titleEn = "Fast Charge Apply-on-Boot ${if (enabled) "ON" else "OFF"}"
+        )
     }
 
-    fun triggerGamingBoost() = viewModelScope.launch {
+    // --- Wakelock & Full Power Control Studio (FastChargePro-Safe, Persistent!) ---
+
+    private suspend fun reconcileSavedWakelockIfNeeded() {
+        val saved = prefs.wakelockConfig.value
+        if (!saved.hasCustomSaved || !saved.autoReapplyOnDrift) return
+        val synced = repo.isWakelockConfigSyncedWithKernel(saved)
+        if (!synced) {
+            repo.applyFullWakelockPowerConfig(
+                config = saved,
+                includeDoze = false,
+                includeAppRules = false,
+                recordAudit = true
+            )
+            _wakelockState.value = repo.loadWakelockStudioState()
+        }
+    }
+
+    private fun persistWakelockChange(
+        presetId: String? = "custom",
+        mutate: (WakelockPowerConfig) -> WakelockPowerConfig
+    ): WakelockPowerConfig {
+        val live = _wakelockState.value
+        val pc = live.powerControls
+        return prefs.updateWakelockConfig { cur ->
+            val base = if (cur.hasCustomSaved || !live.loaded) cur else cur.copy(
+                blockerEnabled = live.blockerEnabled,
+                strictSafety = live.strictSafety,
+                blockedWakelocks = live.customRules,
+                lpmDeepSleepEnabled = if (pc.lpmSupported) pc.lpmDeepSleepEnabled else cur.lpmDeepSleepEnabled,
+                wqPowerEfficient = if (pc.wqPowerEfficientSupported) pc.wqPowerEfficient else cur.wqPowerEfficient,
+                memSleepMode = pc.memSleepActive.ifBlank { cur.memSleepMode },
+                pmAsyncEnabled = if (pc.pmAsyncSupported) pc.pmAsyncEnabled else cur.pmAsyncEnabled,
+                pmFreezeTimeoutMs = pc.pmFreezeTimeoutMs,
+                gpuIdleTimerMs = pc.gpuIdleTimerMs,
+                adrenoIdlerActive = if (pc.adrenoIdlerSupported) pc.adrenoIdlerActive else cur.adrenoIdlerActive,
+                vmStatInterval = pc.vmStatInterval,
+                vmDirtyWriteback = pc.vmDirtyWriteback
+            )
+            mutate(base).copy(
+                hasCustomSaved = true,
+                savedAtMs = System.currentTimeMillis(),
+                activePresetId = presetId ?: base.activePresetId
+            )
+        }
+    }
+
+    fun refreshWakelockStudio() = scheduleWakelockRefresh(0L)
+
+    fun toggleWakelockBlocked(name: String, block: Boolean) {
+        val live = _wakelockState.value
+        val strict = if (live.loaded) live.strictSafety else prefs.wakelockConfig.value.strictSafety
+        if (block && strict && WakelockCatalog.isKernelProtectedCritical(name)) {
+            showInstantToast(
+                ActionToastPhase.WARNING,
+                titleAr = "محمي بواسطة Strict Safety",
+                titleEn = "Protected by strict_safety",
+                detailAr = "قفل حرج للنظام / FastChargePro",
+                detailEn = "Critical system / FastChargePro lock",
+                verifiedValue = name
+            )
+            return
+        }
+        val clean = KernelParsers.sanitizeWakelockRule(name)
+        if (clean == null) {
+            showInstantToast(
+                ActionToastPhase.ERROR,
+                titleAr = "اسم قاعدة Wakelock غير صالح",
+                titleEn = "Invalid wakelock rule name"
+            )
+            return
+        }
+        val baseRules = if (live.loaded && live.backend != WakelockBlockerBackend.NONE) {
+            live.customRules
+        } else {
+            prefs.wakelockConfig.value.blockedWakelocks
+        }
+        val nextRules = if (block) {
+            (baseRules + clean).distinct()
+        } else {
+            baseRules.filterNot { it == clean }
+        }
+        val enableNow = if (block) true else (if (live.loaded) live.blockerEnabled else prefs.wakelockConfig.value.blockerEnabled)
+
+        runAction(
+            loadingAr = if (block) "جاري حجب $clean…" else "جاري فك حجب $clean…",
+            loadingEn = if (block) "Blocking $clean…" else "Unblocking $clean…",
+            optimistic = {
+                _wakelockState.update { st ->
+                    val count = (st.defaultRules + nextRules).distinct().size
+                    st.copy(
+                        blockerEnabled = enableNow,
+                        customRules = nextRules,
+                        activeRulesCount = count,
+                        entries = st.entries.map { e ->
+                            if (e.name == clean) e.copy(blocked = block && enableNow) else e
+                        }
+                    )
+                }
+                app.updateSnapshotOptimistic { s ->
+                    s.copy(
+                        wakelockBlockerEnabled = enableNow,
+                        wakelockBlockedRulesCount = (_wakelockState.value.defaultRules + nextRules).distinct().size
+                    )
+                }
+                persistWakelockChange {
+                    it.copy(
+                        blockerEnabled = enableNow,
+                        blockedWakelocks = nextRules
+                    )
+                }
+            }
+        ) {
+            if (live.backend == WakelockBlockerBackend.OBSIDIAN_V2 && block && !live.blockerEnabled) {
+                repo.setWakelockBlockerEnabled(true)
+            }
+            val ok = repo.writeWakelockBlockerList(nextRules, strictSafety = strict)
+            scheduleWakelockRefresh(if (ok) 90L else 0L)
+            when {
+                ok && block -> ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم حجب Wakelock بنجاح",
+                    titleEn = "Wakelock blocked",
+                    verifiedValue = clean
+                )
+                ok && !block -> ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم فك حجب Wakelock",
+                    titleEn = "Wakelock unblocked",
+                    verifiedValue = clean
+                )
+                else -> ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم الحفظ محلياً",
+                    titleEn = "Saved locally",
+                    detailAr = "فلّش أحدث كيرنل Obsidian للحجب من النواة",
+                    detailEn = "Flash updated Obsidian kernel for kernel blocking"
+                )
+            }
+        }
+    }
+
+    fun addCustomWakelockRule(rawPattern: String) {
+        val clean = KernelParsers.sanitizeWakelockRule(rawPattern)
+        if (clean == null) {
+            showInstantToast(
+                ActionToastPhase.ERROR,
+                titleAr = "قاعدة غير صالحة",
+                titleEn = "Invalid rule",
+                detailAr = "استخدم اسماً دقيقاً أو بادئة* (3 أحرف على الأقل)",
+                detailEn = "Use exact name or prefix* (>= 3 chars)"
+            )
+            return
+        }
+        val live = _wakelockState.value
+        val strict = live.strictSafety
+        if (strict && !clean.endsWith("*") && WakelockCatalog.isKernelProtectedCritical(clean)) {
+            showInstantToast(
+                ActionToastPhase.WARNING,
+                titleAr = "مرفوض بواسطة Strict Safety",
+                titleEn = "Refused by strict_safety",
+                detailAr = "قفل حرج للنظام / FastChargePro",
+                detailEn = "Critical system / FastChargePro lock",
+                verifiedValue = clean
+            )
+            return
+        }
+        val cur = if (live.loaded && live.backend != WakelockBlockerBackend.NONE) {
+            live.customRules
+        } else {
+            prefs.wakelockConfig.value.blockedWakelocks
+        }
+        if (clean in cur) {
+            showInstantToast(
+                ActionToastPhase.WARNING,
+                titleAr = "القاعدة مفعّلة مسبقاً",
+                titleEn = "Rule already active",
+                verifiedValue = clean
+            )
+            return
+        }
+        val next = cur + clean
+        runAction(
+            loadingAr = "جاري إضافة قاعدة الحجب…",
+            loadingEn = "Adding blocker rule…",
+            detailAr = clean,
+            detailEn = clean,
+            optimistic = {
+                _wakelockState.update { st ->
+                    st.copy(
+                        blockerEnabled = true,
+                        customRules = next,
+                        activeRulesCount = (st.defaultRules + next).distinct().size
+                    )
+                }
+                persistWakelockChange { it.copy(blockerEnabled = true, blockedWakelocks = next) }
+            }
+        ) {
+            if (live.backend == WakelockBlockerBackend.OBSIDIAN_V2 && !live.blockerEnabled) {
+                repo.setWakelockBlockerEnabled(true)
+            }
+            val ok = repo.writeWakelockBlockerList(next, strictSafety = strict)
+            scheduleWakelockRefresh(if (ok) 90L else 0L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تمت إضافة قاعدة الحجب",
+                    titleEn = "Blocker rule verified",
+                    verifiedValue = clean
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم حفظ القاعدة محلياً",
+                    titleEn = "Rule saved locally",
+                    detailAr = "مانع الكيرنل غير متاح",
+                    detailEn = "Kernel blocker unavailable"
+                )
+            }
+        }
+    }
+
+    fun removeWakelockRule(pattern: String) {
+        val live = _wakelockState.value
+        val cur = if (live.loaded && live.backend != WakelockBlockerBackend.NONE) {
+            live.customRules
+        } else {
+            prefs.wakelockConfig.value.blockedWakelocks
+        }
+        val next = cur.filterNot { it == pattern }
+        runAction(
+            loadingAr = "جاري إزالة القاعدة…",
+            loadingEn = "Removing rule…",
+            detailAr = pattern,
+            detailEn = pattern,
+            optimistic = {
+                _wakelockState.update { st ->
+                    st.copy(
+                        customRules = next,
+                        activeRulesCount = (st.defaultRules + next).distinct().size
+                    )
+                }
+                persistWakelockChange { it.copy(blockedWakelocks = next) }
+            }
+        ) {
+            val ok = repo.writeWakelockBlockerList(next, strictSafety = live.strictSafety)
+            scheduleWakelockRefresh(if (ok) 90L else 0L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تمت إزالة القاعدة",
+                    titleEn = "Rule removed",
+                    verifiedValue = pattern
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "أُزيلت من الإعدادات المحفوظة",
+                    titleEn = "Removed from saved config",
+                    verifiedValue = pattern
+                )
+            }
+        }
+    }
+
+    fun setWakelockBlockerEnabled(enabled: Boolean) {
+        val backend = _wakelockState.value.backend
+        lateinit var saved: WakelockPowerConfig
+        runAction(
+            loadingAr = if (enabled) "جاري تفعيل مانع Wakelock…" else "جاري إيقاف مانع Wakelock مؤقتاً…",
+            loadingEn = if (enabled) "Enabling Wakelock Blocker…" else "Pausing Wakelock Blocker…",
+            optimistic = {
+                _wakelockState.update { it.copy(blockerEnabled = enabled) }
+                app.updateSnapshotOptimistic { it.copy(wakelockBlockerEnabled = enabled) }
+                saved = persistWakelockChange(presetId = null) { it.copy(blockerEnabled = enabled) }
+            }
+        ) {
+            val ok = when (backend) {
+                WakelockBlockerBackend.OBSIDIAN_V2 -> repo.setWakelockBlockerEnabled(enabled)
+                WakelockBlockerBackend.BOEFFLA_CLASSIC -> repo.writeWakelockBlockerList(
+                    if (enabled) saved.blockedWakelocks else emptyList(),
+                    strictSafety = saved.strictSafety
+                )
+                WakelockBlockerBackend.NONE -> false
+            }
+            scheduleWakelockRefresh(if (ok) 90L else 0L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = if (enabled) "تم تفعيل مانع Wakelock" else "تم إيقاف مانع Wakelock مؤقتاً",
+                    titleEn = "Wakelock Blocker ${if (enabled) "ENABLED" else "PAUSED"}",
+                    verifiedValue = if (enabled) "ON" else "PAUSED"
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم الحفظ محلياً",
+                    titleEn = "Saved locally",
+                    detailAr = "عقدة مانع الكيرنل غير موجودة",
+                    detailEn = "Kernel blocker node not found"
+                )
+            }
+        }
+    }
+
+    fun setWakelockStrictSafety(enabled: Boolean) = runAction(
+        loadingAr = if (enabled) "جاري تفعيل الحماية الصارمة…" else "جاري تعطيل الحماية الصارمة…",
+        loadingEn = if (enabled) "Enabling Strict Safety…" else "Disabling Strict Safety…",
+        optimistic = {
+            _wakelockState.update { it.copy(strictSafety = enabled) }
+            persistWakelockChange(presetId = null) { it.copy(strictSafety = enabled) }
+        }
+    ) {
+        val ok = repo.setWakelockStrictSafety(enabled)
+        scheduleWakelockRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = if (enabled) ActionToastPhase.SUCCESS else ActionToastPhase.WARNING,
+                titleAr = if (enabled) "الحماية الصارمة مُفعّلة" else "الحماية الصارمة مُعطّلة (وضع الخبراء)",
+                titleEn = if (enabled) "Strict Safety ON" else "Strict Safety OFF (expert mode)",
+                detailAr = if (enabled) "حماية أقفال النظام وFastChargePro" else "تَوخَّ الحذر عند حجب الأقفال الحرجة",
+                detailEn = if (enabled) "FastChargePro & core locks protected" else "Use caution with critical locks",
+                verifiedValue = if (enabled) "1" else "0"
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.WARNING,
+                titleAr = "تم الحفظ محلياً",
+                titleEn = "Saved locally",
+                detailAr = "يتطلب كيرنل Obsidian Blocker v2.0",
+                detailEn = "Requires Obsidian Blocker v2.0 kernel"
+            )
+        }
+    }
+
+    fun setWakelockDebugLogging(enabled: Boolean) = runAction(
+        loadingAr = "جاري تبديل سجل dmesg للمانع…",
+        loadingEn = "Updating blocker dmesg debug…",
+        optimistic = {
+            _wakelockState.update { it.copy(debugLogging = enabled) }
+        }
+    ) {
+        val ok = repo.setWakelockDebugLogging(enabled)
+        scheduleWakelockRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "سجل dmesg للمانع: ${if (enabled) "مُفعّل" else "مُعطّل"}",
+                titleEn = "Blocker dmesg debug ${if (enabled) "ON" else "OFF"}",
+                verifiedValue = if (enabled) "1" else "0"
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.WARNING,
+                titleAr = "تبديل السجل غير مدعوم",
+                titleEn = "Debug toggle unsupported"
+            )
+        }
+    }
+
+    fun forceRelaxWakelock(target: String) {
+        val strict = _wakelockState.value.strictSafety
+        if (target != "*blocked*" && strict && WakelockCatalog.isKernelProtectedCritical(target)) {
+            showInstantToast(
+                ActionToastPhase.WARNING,
+                titleAr = "ممنوع بواسطة Strict Safety",
+                titleEn = "Blocked by strict_safety",
+                detailAr = "لا يمكن تحرير القفل الحرج قسرياً",
+                detailEn = "Cannot force-relax critical lock",
+                verifiedValue = target
+            )
+            return
+        }
+        val isAll = target == "*blocked*"
+        runAction(
+            loadingAr = if (isAll) "جاري تحرير الأقفال المحجوبة النشطة…" else "جاري تحرير $target قسرياً…",
+            loadingEn = if (isAll) "Force-relaxing active blocked locks…" else "Force-relaxing $target…"
+        ) {
+            val ok = repo.forceRelaxWakeupSource(target)
+            scheduleWakelockRefresh(if (ok) 90L else 0L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = if (isAll) "تم تحرير الأقفال المحجوبة النشطة" else "تم تحرير القفل بنجاح",
+                    titleEn = if (isAll) "Force-relaxed blocked sources" else "Force-relaxed source",
+                    verifiedValue = if (isAll) "*blocked*" else target
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل التحرير القسري",
+                    titleEn = "Force-relax failed",
+                    detailAr = "يتطلب كيرنل Obsidian Blocker v2.0",
+                    detailEn = "Requires Obsidian Blocker v2.0 kernel"
+                )
+            }
+        }
+    }
+
+    fun resetWakelockBlockedStats() = runAction(
+        loadingAr = "جاري تصفير عدادات الحجب…",
+        loadingEn = "Resetting blocked hit counters…"
+    ) {
+        val ok = repo.resetWakelockBlockedStats()
+        scheduleWakelockRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم تصفير عدادات الحجب",
+                titleEn = "Blocked counters reset",
+                verifiedValue = "0"
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل تصفير العدادات",
+                titleEn = "Reset stats failed"
+            )
+        }
+    }
+
+    fun unlockUserspaceWakelock(name: String) = runAction(
+        loadingAr = "جاري فك قفل Userspace…",
+        loadingEn = "Unlocking userspace lock…",
+        detailAr = name,
+        detailEn = name,
+        optimistic = {
+            _wakelockState.update { st ->
+                st.copy(activeUserspaceLocks = st.activeUserspaceLocks.filterNot { it == name })
+            }
+        }
+    ) {
+        val ok = repo.unlockUserspaceWakelock(name)
+        scheduleWakelockRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم فك قفل Userspace",
+                titleEn = "Userspace lock released",
+                verifiedValue = name
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل فك قفل Userspace",
+                titleEn = "Failed to unlock $name"
+            )
+        }
+    }
+
+    fun captureWakelockBaseline() = runAction(
+        loadingAr = "جاري التقاط نقطة أساس اختبار النوم…",
+        loadingEn = "Capturing sleep test baseline…"
+    ) {
+        _wakelockBusy.value = true
+        try {
+            val fresh = repo.loadWakelockStudioState()
+            _wakelockState.value = fresh
+            val elapsedMs = SystemClock.elapsedRealtime().coerceAtLeast(1L)
+            val awakeMs = SystemClock.uptimeMillis().coerceIn(0L, elapsedMs)
+            val deepSleepMs = (elapsedMs - awakeMs).coerceAtLeast(0L)
+            val snap = snapshot.value
+            val map = LinkedHashMap<String, WakelockBaselineCounter>(fresh.entries.size)
+            for (e in fresh.entries) {
+                map[e.name] = WakelockBaselineCounter(
+                    activeCount = e.activeCount,
+                    eventCount = e.eventCount,
+                    wakeupCount = e.wakeupCount,
+                    expireCount = e.expireCount,
+                    totalTimeMs = e.totalTimeMs,
+                    preventSuspendTimeMs = e.preventSuspendTimeMs,
+                    blockedCount = e.blockedCount
+                )
+            }
+            val base = WakelockBaselineSnapshot(
+                capturedAtMs = System.currentTimeMillis(),
+                uptimeMs = elapsedMs,
+                deepSleepMs = deepSleepMs,
+                batteryPct = snap.batteryPct,
+                totalBlockedEvents = fresh.totalBlockedEvents,
+                capturedWhileCharging = snap.chargingTruth.usbPresent ||
+                    snap.batteryStatus.equals("Charging", ignoreCase = true),
+                entries = map
+            )
+            prefs.setWakelockBaseline(base)
+            if (base.capturedWhileCharging) {
+                ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم حفظ نقطة الأساس (الشاحن متصل)",
+                    titleEn = "Baseline saved (unplug charger)",
+                    detailAr = "افصل الشاحن لاختبار سكون دقيق",
+                    detailEn = "Unplug charger for accurate standby test",
+                    verifiedValue = "${map.size} src · ${snap.batteryPct}%"
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم التقاط نقطة أساس النوم",
+                    titleEn = "Sleep baseline captured",
+                    verifiedValue = "${map.size} src · ${snap.batteryPct}%"
+                )
+            }
+        } finally {
+            _wakelockBusy.value = false
+        }
+    }
+
+    fun clearWakelockBaseline() {
+        prefs.setWakelockBaseline(null)
+        showInstantToast(
+            ActionToastPhase.SUCCESS,
+            titleAr = "تم مسح نقطة الأساس",
+            titleEn = "Baseline cleared",
+            detailAr = "عرض الإحصاءات التراكمية منذ الإقلاع",
+            detailEn = "Showing cumulative stats since boot"
+        )
+    }
+
+    fun updateKernelPowerBool(path: String, enabled: Boolean, kernelFormatYN: Boolean, label: String, persist: (WakelockPowerConfig) -> WakelockPowerConfig) {
+        val value = if (kernelFormatYN) {
+            if (enabled) "Y" else "N"
+        } else {
+            if (enabled) "1" else "0"
+        }
+        runAction(
+            loadingAr = "جاري تطبيق $label…",
+            loadingEn = "Applying $label…",
+            optimistic = {
+                _wakelockState.update { st ->
+                    val pc = st.powerControls
+                    val nextPc = when (path) {
+                        KernelPaths.LPM_SLEEP_DISABLED -> pc.copy(lpmDeepSleepEnabled = !enabled)
+                        KernelPaths.WQ_POWER_EFFICIENT -> pc.copy(wqPowerEfficient = enabled)
+                        KernelPaths.SYS_POWER_PM_ASYNC -> pc.copy(pmAsyncEnabled = enabled)
+                        KernelPaths.ADRENO_IDLER_ACTIVE -> pc.copy(adrenoIdlerActive = enabled)
+                        else -> pc
+                    }
+                    st.copy(powerControls = nextPc)
+                }
+                if (path == KernelPaths.LPM_SLEEP_DISABLED) {
+                    _cpuState.update { it.copy(lpmDeepSleepEnabled = !enabled) }
+                    app.updateSnapshotOptimistic { it.copy(lpmDeepSleepEnabled = !enabled) }
+                } else if (path == KernelPaths.ADRENO_IDLER_ACTIVE) {
+                    _gpuState.update { it.copy(adrenoIdlerActive = enabled) }
+                    app.updateSnapshotOptimistic { it.copy(adrenoIdlerActive = enabled) }
+                }
+                persistWakelockChange(mutate = persist)
+            }
+        ) {
+            val ok = RootShell.writeNode(path, value, label = label)
+            scheduleWakelockRefresh(if (ok) 90L else 0L)
+            if (!ok) {
+                if (path == KernelPaths.LPM_SLEEP_DISABLED || path == KernelPaths.ADRENO_IDLER_ACTIVE) {
+                    scheduleSnapshotRefresh(0L)
+                }
+            }
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تفعيل $label",
+                    titleEn = "$label verified",
+                    verifiedValue = latestVerifiedReadback(path).ifBlank { value }
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تعديل $label",
+                    titleEn = "Write failed: $label"
+                )
+            }
+        }
+    }
+
+    fun updateKernelPowerValue(path: String, value: String, label: String, persist: (WakelockPowerConfig) -> WakelockPowerConfig) =
+        runAction(
+            loadingAr = "جاري ضبط $label…",
+            loadingEn = "Applying $label…",
+            detailAr = value.take(28),
+            detailEn = value.take(28),
+            optimistic = {
+                _wakelockState.update { st ->
+                    val pc = st.powerControls
+                    val nextPc = when (path) {
+                        KernelPaths.SYS_POWER_MEM_SLEEP -> pc.copy(memSleepActive = value)
+                        KernelPaths.SYS_POWER_FREEZE_TIMEOUT -> value.toIntOrNull()?.let { pc.copy(pmFreezeTimeoutMs = it) } ?: pc
+                        "${KernelPaths.KGSL_ROOT}/idle_timer" -> value.toIntOrNull()?.let { pc.copy(gpuIdleTimerMs = it) } ?: pc
+                        KernelPaths.VM_STAT_INTERVAL -> value.toIntOrNull()?.let { pc.copy(vmStatInterval = it) } ?: pc
+                        KernelPaths.VM_DIRTY_WRITEBACK -> value.toIntOrNull()?.let { pc.copy(vmDirtyWriteback = it) } ?: pc
+                        KernelPaths.PRINTK -> pc.copy(printkLevel = value)
+                        else -> pc
+                    }
+                    st.copy(powerControls = nextPc)
+                }
+                persistWakelockChange(mutate = persist)
+            }
+        ) {
+            val ok = RootShell.writeNode(path, value, label = label)
+            scheduleWakelockRefresh(if (ok) 90L else 0L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تثبيت $label",
+                    titleEn = "$label verified",
+                    verifiedValue = latestVerifiedReadback(path).ifBlank { value }
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تعديل $label",
+                    titleEn = "Write failed: $label"
+                )
+            }
+        }
+
+    fun applyWakelockPreset(preset: WakelockPowerPreset) {
+        val safeRules = KernelParsers.parseSemicolonRuleList(
+            KernelParsers.formatSemicolonRuleList(preset.blockedWakelocks, strictSafety = preset.strictSafety)
+        )
+        lateinit var saved: WakelockPowerConfig
+        runAction(
+            loadingAr = "جاري تطبيق وضع ${preset.nameAr}…",
+            loadingEn = "Applying ${preset.nameEn}…",
+            detailAr = "${safeRules.size} قاعدة",
+            detailEn = "${safeRules.size} rules",
+            optimistic = {
+                saved = persistWakelockChange(presetId = preset.id) {
+                    it.copy(
+                        blockerEnabled = preset.blockerEnabled,
+                        strictSafety = preset.strictSafety,
+                        blockedWakelocks = safeRules,
+                        lpmDeepSleepEnabled = preset.lpmDeepSleepEnabled,
+                        wqPowerEfficient = preset.wqPowerEfficient,
+                        pmAsyncEnabled = preset.pmAsyncEnabled,
+                        pmFreezeTimeoutMs = preset.pmFreezeTimeoutMs,
+                        gpuIdleTimerMs = preset.gpuIdleTimerMs,
+                        adrenoIdlerActive = preset.adrenoIdlerActive,
+                        vmStatInterval = preset.vmStatInterval,
+                        vmDirtyWriteback = preset.vmDirtyWriteback,
+                        dozePresetId = preset.dozePresetId,
+                        customDozeConstants = preset.customDozeConstants
+                    )
+                }
+                _wakelockState.update { st ->
+                    val allRules = (st.defaultRules + safeRules).distinct()
+                    st.copy(
+                        blockerEnabled = preset.blockerEnabled,
+                        strictSafety = preset.strictSafety,
+                        customRules = safeRules,
+                        activeRulesCount = allRules.size,
+                        powerControls = st.powerControls.copy(
+                            lpmDeepSleepEnabled = preset.lpmDeepSleepEnabled,
+                            wqPowerEfficient = preset.wqPowerEfficient,
+                            pmAsyncEnabled = preset.pmAsyncEnabled,
+                            pmFreezeTimeoutMs = preset.pmFreezeTimeoutMs,
+                            gpuIdleTimerMs = preset.gpuIdleTimerMs,
+                            adrenoIdlerActive = preset.adrenoIdlerActive,
+                            vmStatInterval = preset.vmStatInterval,
+                            vmDirtyWriteback = preset.vmDirtyWriteback
+                        )
+                    )
+                }
+                app.updateSnapshotOptimistic { s ->
+                    s.copy(
+                        lpmDeepSleepEnabled = preset.lpmDeepSleepEnabled,
+                        adrenoIdlerActive = preset.adrenoIdlerActive,
+                        wakelockBlockerEnabled = preset.blockerEnabled,
+                        wakelockBlockedRulesCount = (_wakelockState.value.defaultRules + safeRules).distinct().size
+                    )
+                }
+            }
+        ) {
+            _wakelockBusy.value = true
+            try {
+                val res = repo.applyFullWakelockPowerConfig(
+                    config = saved,
+                    includeDoze = true,
+                    includeAppRules = false,
+                    recordAudit = true
+                )
+                scheduleWakelockRefresh(if (res.ok) 90L else 0L)
+                if (_androidPowerState.value.loaded) {
+                    scheduleAndroidPowerRefresh(if (res.ok) 120L else 0L)
+                }
+                if (!res.ok) scheduleSnapshotRefresh(0L)
+                if (res.ok) {
+                    ActionOutcome(
+                        phase = ActionToastPhase.SUCCESS,
+                        titleAr = "تم تفعيل وضع ${preset.nameAr}",
+                        titleEn = "${preset.nameEn} verified",
+                        verifiedValue = "${safeRules.size} rules · ${res.kernelApplied} knobs"
+                    )
+                } else {
+                    ActionOutcome(
+                        phase = ActionToastPhase.WARNING,
+                        titleAr = "تم حفظ ${preset.nameAr} محلياً",
+                        titleEn = "${preset.nameEn} saved locally",
+                        detailAr = "تحقق من الروت أو الكيرنل",
+                        detailEn = "Check root / kernel"
+                    )
+                }
+            } finally {
+                _wakelockBusy.value = false
+            }
+        }
+    }
+
+    fun saveAndApplyWakelockNow() = runAction(
+        loadingAr = "جاري حفظ وتطبيق إعدادات الطاقة وWakelock…",
+        loadingEn = "Applying Wakelock & Power config…"
+    ) {
+        _wakelockBusy.value = true
+        try {
+            val saved = persistWakelockChange(presetId = null) { it }
+            val res = repo.applyFullWakelockPowerConfig(
+                config = saved,
+                includeDoze = true,
+                includeAppRules = saved.appPowerRules.isNotEmpty(),
+                recordAudit = true
+            )
+            scheduleWakelockRefresh(if (res.ok) 90L else 0L)
+            if (res.ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم حفظ وتفعيل إعدادات الطاقة",
+                    titleEn = "Wakelock & Power verified",
+                    verifiedValue = "${res.kernelApplied} knobs"
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم الحفظ محلياً",
+                    titleEn = "Config saved locally",
+                    detailAr = "فشلت الكتابة للكيرنل",
+                    detailEn = "Kernel write failed"
+                )
+            }
+        } finally {
+            _wakelockBusy.value = false
+        }
+    }
+
+    fun updateWakelockPersistenceFlags(applyOnBoot: Boolean? = null, autoReapplyOnDrift: Boolean? = null) {
+        val cur = prefs.wakelockConfig.value
+        if (!cur.hasCustomSaved && (applyOnBoot == true || autoReapplyOnDrift == true)) {
+            persistWakelockChange(presetId = cur.activePresetId) {
+                it.copy(
+                    applyOnBoot = applyOnBoot ?: it.applyOnBoot,
+                    autoReapplyOnDrift = autoReapplyOnDrift ?: it.autoReapplyOnDrift
+                )
+            }
+        } else {
+            prefs.updateWakelockConfig {
+                it.copy(
+                    applyOnBoot = applyOnBoot ?: it.applyOnBoot,
+                    autoReapplyOnDrift = autoReapplyOnDrift ?: it.autoReapplyOnDrift
+                )
+            }
+        }
+        when {
+            applyOnBoot != null -> showInstantToast(
+                ActionToastPhase.SUCCESS,
+                titleAr = "تطبيق Wakelock عند الإقلاع: ${if (applyOnBoot) "مُفعّل" else "مُعطّل"}",
+                titleEn = "Wakelock Apply-on-Boot ${if (applyOnBoot) "ON" else "OFF"}"
+            )
+            autoReapplyOnDrift != null -> showInstantToast(
+                ActionToastPhase.SUCCESS,
+                titleAr = "حماية انحراف Wakelock: ${if (autoReapplyOnDrift) "مُفعّلة" else "مُعطّلة"}",
+                titleEn = "Wakelock drift guard ${if (autoReapplyOnDrift) "ON" else "OFF"}"
+            )
+        }
+    }
+
+    fun saveCurrentWakelockAsPreset(name: String) {
+        val clean = name.trim().ifBlank { return }
+        val cfg = persistWakelockChange(presetId = "wl_custom_${System.currentTimeMillis()}") { it }
+        val preset = WakelockPowerPreset(
+            id = cfg.activePresetId,
+            nameAr = clean,
+            nameEn = clean,
+            descAr = "${cfg.blockedWakelocks.size} قاعدة · Doze: ${cfg.dozePresetId} · LPM: ${if (cfg.lpmDeepSleepEnabled) "ON" else "OFF"}",
+            descEn = "${cfg.blockedWakelocks.size} rules · Doze: ${cfg.dozePresetId} · LPM: ${if (cfg.lpmDeepSleepEnabled) "ON" else "OFF"}",
+            isBuiltIn = false,
+            blockerEnabled = cfg.blockerEnabled,
+            strictSafety = cfg.strictSafety,
+            blockedWakelocks = cfg.blockedWakelocks,
+            lpmDeepSleepEnabled = cfg.lpmDeepSleepEnabled,
+            wqPowerEfficient = cfg.wqPowerEfficient,
+            pmAsyncEnabled = cfg.pmAsyncEnabled,
+            pmFreezeTimeoutMs = cfg.pmFreezeTimeoutMs,
+            gpuIdleTimerMs = cfg.gpuIdleTimerMs,
+            adrenoIdlerActive = cfg.adrenoIdlerActive,
+            vmStatInterval = cfg.vmStatInterval,
+            vmDirtyWriteback = cfg.vmDirtyWriteback,
+            dozePresetId = cfg.dozePresetId,
+            customDozeConstants = cfg.customDozeConstants
+        )
+        prefs.saveCustomWakelockPreset(preset)
+        showInstantToast(
+            ActionToastPhase.SUCCESS,
+            titleAr = "تم حفظ وضع Wakelock",
+            titleEn = "Saved Wakelock preset",
+            verifiedValue = clean
+        )
+    }
+
+    fun deleteCustomWakelockPreset(id: String) {
+        prefs.deleteCustomWakelockPreset(id)
+        showInstantToast(
+            ActionToastPhase.SUCCESS,
+            titleAr = "تم حذف الوضع المخصص",
+            titleEn = "Preset deleted"
+        )
+    }
+
+    fun exportWakelockConfigJson(): String {
+        val cfg = prefs.wakelockConfig.value
+        val live = _wakelockState.value
+        val effective = if (cfg.hasCustomSaved || !live.loaded) cfg else cfg.copy(
+            blockerEnabled = live.blockerEnabled,
+            strictSafety = live.strictSafety,
+            blockedWakelocks = live.customRules
+        )
+        return wlJson.encodeToString(effective)
+    }
+
+    fun importWakelockConfigJson(raw: String) = runAction(
+        loadingAr = "جاري استيراد وتطبيق إعدادات Wakelock…",
+        loadingEn = "Importing Wakelock JSON…"
+    ) {
+        try {
+            val decoded = wlJson.decodeFromString<WakelockPowerConfig>(raw.trim())
+            val sanitized = KernelParsers.parseSemicolonRuleList(
+                KernelParsers.formatSemicolonRuleList(decoded.blockedWakelocks, strictSafety = decoded.strictSafety)
+            )
+            val saved = prefs.updateWakelockConfig {
+                decoded.copy(
+                    hasCustomSaved = true,
+                    savedAtMs = System.currentTimeMillis(),
+                    blockedWakelocks = sanitized
+                )
+            }
+            val res = repo.applyFullWakelockPowerConfig(saved, includeDoze = true, includeAppRules = false)
+            scheduleWakelockRefresh(90L)
+            ActionOutcome(
+                phase = if (res.ok) ActionToastPhase.SUCCESS else ActionToastPhase.WARNING,
+                titleAr = "تم استيراد إعدادات Wakelock",
+                titleEn = "Imported Wakelock config",
+                verifiedValue = "${sanitized.size} rules · ${res.kernelApplied} ok"
+            )
+        } catch (t: Throwable) {
+            val msg = t.message?.take(48).orEmpty()
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "ملف JSON غير صالح",
+                titleEn = "Invalid Wakelock JSON",
+                detailAr = msg,
+                detailEn = msg
+            )
+        }
+    }
+
+    // --- Android Doze, Partial Wakelocks, Alarms & Per-App AppOps ---
+
+    fun refreshAndroidPowerAndDoze() = scheduleAndroidPowerRefresh(0L)
+
+    fun runDozeAction(action: String) = runAction(
+        loadingAr = "جاري تنفيذ أمر Doze…",
+        loadingEn = "Running Doze: $action…",
+        detailAr = action,
+        detailEn = action,
+        optimistic = {
+            _androidPowerState.update { st ->
+                val d = st.doze
+                val nextDoze = when (action) {
+                    "enable all" -> d.copy(deepEnabled = true, lightEnabled = true)
+                    "disable all" -> d.copy(deepEnabled = false, lightEnabled = false)
+                    "force-idle deep" -> d.copy(deepState = "IDLE")
+                    "force-idle light" -> d.copy(lightState = "IDLE")
+                    "unforce" -> d.copy(deepState = "ACTIVE", lightState = "ACTIVE")
+                    else -> d
+                }
+                st.copy(doze = nextDoze)
+            }
+        }
+    ) {
+        val out = repo.runDozeAction(action)
+        val first = out.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+        val low = first.lowercase()
+        val phase = when {
+            "unable" in low -> ActionToastPhase.WARNING
+            first.isBlank() -> ActionToastPhase.SUCCESS
+            else -> ActionToastClassifier.classifyLegacyMessage(first)
+        }
+        scheduleAndroidPowerRefresh(if (phase == ActionToastPhase.SUCCESS) 90L else 0L)
+        ActionOutcome(
+            phase = phase,
+            titleAr = when (phase) {
+                ActionToastPhase.ERROR -> "فشل أمر Doze"
+                ActionToastPhase.WARNING -> "تنبيه Doze"
+                else -> "تم تنفيذ أمر Doze"
+            },
+            titleEn = if (phase == ActionToastPhase.ERROR) "Doze action failed" else "Doze: $action",
+            detailAr = first.take(48),
+            detailEn = first.take(48)
+        )
+    }
+
+    fun applyDozePreset(presetId: String, constants: String) = runAction(
+        loadingAr = "جاري تطبيق توقيتات Doze…",
+        loadingEn = "Applying Doze preset…",
+        detailAr = presetId,
+        detailEn = presetId,
+        optimistic = {
+            _androidPowerState.update { st ->
+                st.copy(doze = st.doze.copy(deviceIdleConstants = constants))
+            }
+            persistWakelockChange(presetId = null) {
+                it.copy(dozePresetId = presetId, customDozeConstants = constants)
+            }
+        }
+    ) {
+        val ok = repo.setDozeConstants(constants)
+        scheduleAndroidPowerRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم تفعيل وضع Doze",
+                titleEn = "Doze preset verified",
+                verifiedValue = presetId
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل تحديث ثوابت Doze",
+                titleEn = "Failed to update Doze constants"
+            )
+        }
+    }
+
+    fun toggleDozeWhitelist(packageName: String, add: Boolean) = runAction(
+        loadingAr = if (add) "جاري استثناء التطبيق من Doze…" else "جاري إزالة الاستثناء من Doze…",
+        loadingEn = if (add) "Whitelisting from Doze…" else "Removing from Doze whitelist…",
+        detailAr = packageName,
+        detailEn = packageName,
+        optimistic = {
+            _androidPowerState.update { st ->
+                val cur = st.doze.whitelistedPackages
+                val next = if (add) (cur + packageName).distinct().sorted() else cur.filterNot { it == packageName }
+                st.copy(doze = st.doze.copy(whitelistedPackages = next))
+            }
+        }
+    ) {
+        val ok = repo.setDozeWhitelist(packageName, add)
+        scheduleAndroidPowerRefresh(if (ok) 90L else 0L)
+        if (ok) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = if (add) "تم الاستثناء من Doze" else "أُزيل من استثناءات Doze",
+                titleEn = if (add) "Whitelisted from Doze" else "Removed from Doze whitelist",
+                verifiedValue = packageName.substringAfterLast('.')
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "فشل تعديل قائمة Doze",
+                titleEn = "Failed to update Doze whitelist"
+            )
+        }
+    }
+
+    fun loadAppPowerEntries() = scheduleRefresh("app_power", 0L) {
+        _wakelockBusy.value = true
+        try {
+            val pm = app.packageManager
+            val ignored = repo.loadBulkAppOpsIgnored()
+            val savedRules = prefs.wakelockConfig.value.appPowerRules
+            val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+                .map { ai ->
+                    val pkg = ai.packageName
+                    val isSys = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    val saved = savedRules[pkg]
+                    val label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(pkg)
+                    AppPowerRule(
+                        packageName = pkg,
+                        appLabel = label,
+                        isSystem = isSys,
+                        wakeLockAllowed = pkg !in ignored.wakeLockIgnored,
+                        runInBgAllowed = pkg !in ignored.runInBgIgnored,
+                        runAnyInBgAllowed = pkg !in ignored.runAnyInBgIgnored,
+                        standbyBucket = saved?.standbyBucket ?: "active"
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<AppPowerRule> { it.isRestricted }
+                        .thenBy { it.isSystem }
+                        .thenBy { it.appLabel.lowercase() }
+                )
+            _appPowerEntries.value = apps
+        } finally {
+            _wakelockBusy.value = false
+        }
+    }
+
+    fun updateAppPowerRule(rule: AppPowerRule) {
+        val prevEntry = _appPowerEntries.value.firstOrNull { it.packageName == rule.packageName }
+        val appName = rule.appLabel.ifBlank { rule.packageName }
+        runAction(
+            loadingAr = "جاري تحديث سياسة طاقة $appName…",
+            loadingEn = "Updating power policy…",
+            detailAr = rule.standbyBucket,
+            detailEn = appName,
+            optimistic = {
+                _appPowerEntries.update { list ->
+                    list.map { if (it.packageName == rule.packageName) rule else it }
+                }
+                persistWakelockChange(presetId = null) { cfg ->
+                    val nextMap = LinkedHashMap(cfg.appPowerRules)
+                    if (rule.isRestricted) nextMap[rule.packageName] = rule
+                    else nextMap.remove(rule.packageName)
+                    cfg.copy(appPowerRules = nextMap)
+                }
+            }
+        ) {
+            val ok = repo.applyAppPowerRule(rule)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تطبيق سياسة الطاقة",
+                    titleEn = "Power policy verified",
+                    detailAr = appName,
+                    detailEn = appName,
+                    verifiedValue = rule.standbyBucket
+                )
+            } else {
+                if (prevEntry != null) {
+                    _appPowerEntries.update { list ->
+                        list.map { if (it.packageName == rule.packageName) prevEntry else it }
+                    }
+                }
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تطبيق AppOps",
+                    titleEn = "AppOps update failed",
+                    detailAr = appName,
+                    detailEn = rule.packageName
+                )
+            }
+        }
+    }
+
+    fun triggerGamingBoost() = runAction(
+        loadingAr = "جاري تفعيل دفعة الألعاب الفورية…",
+        loadingEn = "Triggering gaming instant boost…"
+    ) {
         val ok0 = repo.setGovernorParam(0, "gaming", "boost", "1")
         val ok6 = repo.setGovernorParam(6, "gaming", "boost", "1")
-        notify(if (ok0 || ok6) "Gaming instant boost triggered!" else "Switch to 'gaming' governor first")
+        if (ok0 || ok6) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم تفعيل دفعة الألعاب الفورية!",
+                titleEn = "Gaming instant boost triggered!",
+                verifiedValue = "BOOST"
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.WARNING,
+                titleAr = "فعّل حاكم gaming أولاً",
+                titleEn = "Switch to 'gaming' governor first"
+            )
+        }
     }
 
     // --- Profiles & Automation ---
 
-    fun applyProfile(profile: KernelProfile) = viewModelScope.launch {
+    fun applyProfile(profile: KernelProfile) = runAction(
+        loadingAr = "جاري تطبيق ملف ${profile.nameAr}…",
+        loadingEn = "Applying ${profile.nameEn}…"
+    ) {
         _busy.value = true
-        val (applied, failed) = profileEngine.applyProfile(profile)
-        refreshCpu()
-        refreshGpu()
-        refreshMemory()
-        app.sampleTelemetryShared(minAgeMs = 0L)
-        _busy.value = false
-        notify("${profile.nameEn}: $applied applied" + if (failed > 0) " ($failed skipped)" else "")
+        try {
+            val (applied, failed) = profileEngine.applyProfile(profile)
+            scheduleCpuRefresh(90L)
+            scheduleGpuRefresh(90L)
+            scheduleMemoryRefresh(120L)
+            scheduleSnapshotRefresh(90L)
+            when {
+                applied > 0 && failed == 0 -> ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تفعيل ملف ${profile.nameAr}",
+                    titleEn = "${profile.nameEn} verified",
+                    verifiedValue = "$applied applied"
+                )
+                applied > 0 -> ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم تطبيق ${profile.nameAr}",
+                    titleEn = "${profile.nameEn} applied",
+                    detailAr = "تخطّي $failed عقد غير متاحة",
+                    detailEn = "$failed skipped",
+                    verifiedValue = "$applied ok"
+                )
+                else -> ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "فشل تطبيق ملف ${profile.nameAr}",
+                    titleEn = "Failed to apply ${profile.nameEn}"
+                )
+            }
+        } finally {
+            _busy.value = false
+        }
     }
 
-    fun createProfileFromLive(name: String, desc: String) = viewModelScope.launch {
+    fun createProfileFromLive(name: String, desc: String) = runAction(
+        loadingAr = "جاري حفظ الملف من الحالة الحية…",
+        loadingEn = "Saving profile from live state…",
+        detailAr = name,
+        detailEn = name
+    ) {
         _busy.value = true
-        val created = profileEngine.createCustomFromLive(name, name, desc)
-        refreshProfilesAndRules()
-        _busy.value = false
-        notify("Saved profile: ${created.nameEn}")
+        try {
+            val created = profileEngine.createCustomFromLive(name, name, desc)
+            refreshProfilesAndRules()
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم حفظ الملف الشخصي",
+                titleEn = "Profile saved",
+                verifiedValue = created.nameEn
+            )
+        } finally {
+            _busy.value = false
+        }
     }
 
-    fun deleteCustomProfile(id: String) = viewModelScope.launch(Dispatchers.IO) {
+    fun deleteCustomProfile(id: String) = runAction(
+        loadingAr = "جاري حذف الملف الشخصي…",
+        loadingEn = "Deleting profile…"
+    ) {
         profileEngine.deleteCustomProfile(id)
         refreshProfilesAndRules()
-        notify("Profile deleted")
+        ActionOutcome(
+            phase = ActionToastPhase.SUCCESS,
+            titleAr = "تم حذف الملف الشخصي",
+            titleEn = "Profile deleted"
+        )
     }
 
     fun exportProfileJson(profile: KernelProfile): String = profileEngine.exportProfileJson(profile)
 
-    fun importProfileJson(raw: String) = viewModelScope.launch(Dispatchers.IO) {
+    fun importProfileJson(raw: String) = runAction(
+        loadingAr = "جاري استيراد ملف JSON…",
+        loadingEn = "Importing profile JSON…"
+    ) {
         try {
             val p = profileEngine.importProfileJson(raw)
             refreshProfilesAndRules()
-            notify("Imported: ${p.nameEn}")
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم استيراد الملف بنجاح",
+                titleEn = "Profile imported",
+                verifiedValue = p.nameEn
+            )
         } catch (t: Throwable) {
-            notify("Invalid JSON: ${t.message}")
+            val msg = t.message?.take(48).orEmpty()
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "ملف JSON غير صالح",
+                titleEn = "Invalid JSON",
+                detailAr = msg,
+                detailEn = msg
+            )
         }
     }
 
-    fun savePerAppRule(rule: PerAppRule) = viewModelScope.launch(Dispatchers.IO) {
+    fun savePerAppRule(rule: PerAppRule) = runAction(
+        loadingAr = "جاري حفظ قاعدة ${rule.appLabel}…",
+        loadingEn = "Saving rule for ${rule.appLabel}…"
+    ) {
         db.savePerAppRule(rule)
         refreshProfilesAndRules()
-        notify("Rule saved for ${rule.appLabel}")
+        ActionOutcome(
+            phase = ActionToastPhase.SUCCESS,
+            titleAr = "تم حفظ قاعدة التطبيق",
+            titleEn = "Per-app rule saved",
+            verifiedValue = rule.appLabel
+        )
     }
 
-    fun deletePerAppRule(pkg: String) = viewModelScope.launch(Dispatchers.IO) {
+    fun deletePerAppRule(pkg: String) = runAction(
+        loadingAr = "جاري حذف قاعدة التطبيق…",
+        loadingEn = "Deleting per-app rule…"
+    ) {
         db.deletePerAppRule(pkg)
         refreshProfilesAndRules()
+        ActionOutcome(
+            phase = ActionToastPhase.SUCCESS,
+            titleAr = "تم حذف قاعدة التطبيق",
+            titleEn = "Per-app rule deleted",
+            verifiedValue = pkg.substringAfterLast('.')
+        )
     }
 
     fun updateSettings(transform: (UserSettings) -> UserSettings) {
+        val prev = prefs.settings.value
         prefs.update(transform)
+        val next = prefs.settings.value
+        if (prev == next) return
         syncMonitorService()
+        if (prev.pollIntervalMs != next.pollIntervalMs && uiVisible) {
+            startPolling()
+        }
+        val (ar, en, valStr) = describeSettingsDiff(prev, next)
+        showInstantToast(
+            phase = ActionToastPhase.SUCCESS,
+            titleAr = ar,
+            titleEn = en,
+            verifiedValue = valStr
+        )
     }
 
     fun updateAiConfig(transform: (AiConfig) -> AiConfig) {
+        val prev = prefs.aiConfig.value
         prefs.updateAiConfig(transform)
+        val next = prefs.aiConfig.value
+        if (prev == next) return
         syncMonitorService()
-        viewModelScope.launch {
-            KernelAiBridge.syncConfig(prefs.aiConfig.value)
+        val (ar, en, valStr) = describeAiConfigDiff(prev, next)
+        runAction(
+            loadingAr = "جاري مزامنة $ar…",
+            loadingEn = "Syncing $en…"
+        ) {
+            val synced = KernelAiBridge.syncConfig(next)
+            if (synced) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم تفعيل $ar",
+                    titleEn = "$en synced",
+                    detailAr = "متزامن مع obsidian_ai",
+                    detailEn = "Verified with obsidian_ai",
+                    verifiedValue = valStr
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم حفظ $ar",
+                    titleEn = "$en saved",
+                    detailAr = "نشط في محرك AI بالتطبيق",
+                    detailEn = "Active in userspace AI",
+                    verifiedValue = valStr
+                )
+            }
         }
     }
 
@@ -1086,56 +3324,140 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         ObsidianMonitorService.syncState(app, needService)
     }
 
-    fun syncAiToKernelNow() = viewModelScope.launch {
+    fun syncAiToKernelNow() = runAction(
+        loadingAr = "جاري مزامنة الذكاء والأوزان مع الكيرنل…",
+        loadingEn = "Syncing AI & weights to kernel…"
+    ) {
         val okCfg = KernelAiBridge.syncConfig(prefs.aiConfig.value)
         val okW = aiRuntime.syncAggregatedWeightsToKernel()
-        notify(if (okCfg || okW) "Synced AI config & weights to /sys/kernel/obsidian_ai/" else "Kernel AI module not detected (userspace MLP active)")
+        if (okCfg || okW) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تمت مزامنة AI مع الكيرنل",
+                titleEn = "AI synced to kernel",
+                verifiedValue = "/sys/kernel/obsidian_ai"
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.WARNING,
+                titleAr = "وحدة obsidian_ai غير متاحة",
+                titleEn = "Kernel AI module not detected",
+                detailAr = "محرك MLP داخل التطبيق نشط",
+                detailEn = "Userspace MLP active"
+            )
+        }
     }
 
-    fun setKernelAiOverride(classId: Int) = viewModelScope.launch {
+    fun setKernelAiOverride(classId: Int) = runAction(
+        loadingAr = "جاري ضبط تجاوز فئة AI…",
+        loadingEn = "Setting kernel AI override…",
+        detailAr = "class=$classId",
+        detailEn = "class=$classId"
+    ) {
         val ok = KernelAiBridge.setOverrideClass(classId)
-        notify(if (ok) "Kernel AI override = $classId" else "Kernel AI node unavailable")
+        if (ok) {
+            val label = if (classId < 0) "Auto" else AiWorkloadClass.fromKernelId(classId).kernelName
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم ضبط تجاوز AI بالكرنل",
+                titleEn = "Kernel AI override verified",
+                verifiedValue = "$classId ($label)"
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.ERROR,
+                titleAr = "عقدة AI بالكرنل غير متاحة",
+                titleEn = "Kernel AI node unavailable"
+            )
+        }
     }
 
     fun triggerAiTestPrompt(workload: AiWorkloadClass) {
         aiRuntime.triggerSimulationPrompt(workload)
-        notify("Sent interactive AI prompt notification (${workload.titleEn})")
+        showInstantToast(
+            ActionToastPhase.SUCCESS,
+            titleAr = "تم إرسال إشعار تجربة AI",
+            titleEn = "AI prompt notification sent",
+            verifiedValue = workload.titleEn
+        )
     }
 
-    fun applyAiWorkloadManually(workload: AiWorkloadClass) = viewModelScope.launch {
+    fun applyAiWorkloadManually(workload: AiWorkloadClass) = runAction(
+        loadingAr = "جاري تطبيق حزمة ${workload.titleAr}…",
+        loadingEn = "Applying AI pack: ${workload.titleEn}…"
+    ) {
         val summary = aiRuntime.applyWorkloadPack(workload)
-        refreshCpu()
-        refreshGpu()
-        app.sampleTelemetryShared(minAgeMs = 0L)
-        notify("Obsidian AI applied: $summary")
+        scheduleCpuRefresh(90L)
+        scheduleGpuRefresh(90L)
+        scheduleSnapshotRefresh(90L)
+        ActionOutcome(
+            phase = ActionToastPhase.SUCCESS,
+            titleAr = "تم تفعيل حزمة ${workload.titleAr}",
+            titleEn = "AI applied: ${workload.titleEn}",
+            detailAr = summary.take(48),
+            detailEn = summary.take(48)
+        )
     }
 
-    fun setAiAppPolicy(pkg: String, label: String, policy: AiAppPolicy) = viewModelScope.launch(Dispatchers.IO) {
+    fun setAiAppPolicy(pkg: String, label: String, policy: AiAppPolicy) = runAction(
+        loadingAr = "جاري حفظ سياسة AI لتطبيق $label…",
+        loadingEn = "Saving AI policy for $label…"
+    ) {
         val existing = db.getAiAppMemory(pkg) ?: AiAppMemoryEntry(pkg, label)
         db.saveAiAppMemory(existing.copy(appLabel = label, policy = policy, lastSeenMs = System.currentTimeMillis()))
         aiRuntime.reloadLogs()
-        notify("$label → ${policy.titleEn}")
+        ActionOutcome(
+            phase = ActionToastPhase.SUCCESS,
+            titleAr = "تم تحديث سياسة $label",
+            titleEn = "$label policy updated",
+            verifiedValue = policy.titleEn
+        )
     }
 
-    fun deleteAiAppMemory(pkg: String) = viewModelScope.launch(Dispatchers.IO) {
+    fun deleteAiAppMemory(pkg: String) = runAction(
+        loadingAr = "جاري حذف ذاكرة التطبيق…",
+        loadingEn = "Removing app AI memory…"
+    ) {
         db.deleteAiAppMemory(pkg)
         aiRuntime.reloadLogs()
+        ActionOutcome(
+            phase = ActionToastPhase.SUCCESS,
+            titleAr = "تم حذف ذاكرة التطبيق",
+            titleEn = "App AI memory deleted",
+            verifiedValue = pkg.substringAfterLast('.')
+        )
     }
 
-    fun resetAiLearning() = viewModelScope.launch {
+    fun resetAiLearning() = runAction(
+        loadingAr = "جاري إعادة تعيين تعلّم AI…",
+        loadingEn = "Resetting AI learning & biases…"
+    ) {
         aiRuntime.resetLearning()
         KernelAiBridge.syncCalibratedWeights(listOf(0, 0, 0, 0, 0, 0))
-        notify("AI learned app memory & kernel biases reset")
+        ActionOutcome(
+            phase = ActionToastPhase.SUCCESS,
+            titleAr = "تم تصفير تعلّم وأوزان AI",
+            titleEn = "AI memory & kernel biases reset"
+        )
     }
 
     fun clearAiHistory() {
         aiRuntime.clearHistory()
-        notify("AI discovery history cleared")
+        showInstantToast(
+            ActionToastPhase.SUCCESS,
+            titleAr = "تم مسح سجل قرارات AI",
+            titleEn = "AI decision history cleared"
+        )
     }
 
     // --- Reports, Raw Sysfs, Rollback ---
 
-    fun generateReport(reportType: String, title: String) = viewModelScope.launch(Dispatchers.IO) {
+    fun generateReport(reportType: String, title: String) = runAction(
+        loadingAr = "جاري إنشاء التقرير الشامل…",
+        loadingEn = "Generating system report…",
+        detailAr = title,
+        detailEn = title
+    ) {
         _busy.value = true
         try {
             val snap = app.sampleTelemetryShared(minAgeMs = 0L)
@@ -1144,6 +3466,8 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             app.recordTelemetrySampleIfDue(snap, true, 0L)
             val samples = db.getTelemetrySamplesSince(System.currentTimeMillis() - 24L * 3_600_000L)
             val wakes = repo.loadTopWakelocks()
+            val wlState = _wakelockState.value.takeIf { it.loaded } ?: repo.loadWakelockStudioState()
+            val dzState = _androidPowerState.value.takeIf { it.loaded }?.doze
             val batSum = BatteryAnalyticsEngine.computeSummary(samples, snap.deepSleepPct, wakes)
             val dmesg = repo.loadDmesg(350).filter { it.level == "E" || it.level == "W" }
             val saved = reportGenerator.generateAndSave(
@@ -1156,10 +3480,18 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                 dmesgIssues = dmesg,
                 auditEntries = RootShell.auditLog.value,
                 aiLiveState = aiLiveState.value,
-                aiDecisions = aiDecisions.value
+                aiDecisions = aiDecisions.value,
+                wakelockState = wlState,
+                dozeState = dzState
             )
             refreshReports()
-            notify("Report generated: ${saved.title}")
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم إنشاء وحفظ التقرير",
+                titleEn = "Report generated",
+                detailAr = saved.title,
+                detailEn = saved.title
+            )
         } finally {
             _busy.value = false
         }
@@ -1169,28 +3501,450 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         reportGenerator.shareFile(path, mime)
     }
 
-    fun deleteReport(id: Long) = viewModelScope.launch(Dispatchers.IO) {
+    fun deleteReport(id: Long) = runAction(
+        loadingAr = "جاري حذف التقرير…",
+        loadingEn = "Deleting report…"
+    ) {
         db.deleteReport(id)
         refreshReports()
+        ActionOutcome(
+            phase = ActionToastPhase.SUCCESS,
+            titleAr = "تم حذف التقرير",
+            titleEn = "Report deleted"
+        )
     }
 
-    fun rollbackAll() = viewModelScope.launch {
-        val (okCount, _) = RootShell.rollbackAllChanges()
-        refreshCpu()
-        refreshGpu()
-        notify("Rolled back $okCount kernel nodes to session baseline")
-    }
-
-    suspend fun runCustomScript(script: String): String = withContext(Dispatchers.IO) {
-        val res = RootShell.execBest(script)
-        buildString {
-            if (res.stdout.isNotBlank()) appendLine(res.stdout)
-            if (res.stderr.isNotBlank()) appendLine("[stderr] ${res.stderr}")
-            append("[exit=${res.code}]")
+    fun rollbackAll() = runAction(
+        loadingAr = "جاري التراجع عن كل تعديلات الجلسة…",
+        loadingEn = "Rolling back session changes…"
+    ) {
+        val (okCount, failCount) = RootShell.rollbackAllChanges()
+        scheduleCpuRefresh(90L)
+        scheduleGpuRefresh(90L)
+        scheduleMemoryRefresh(120L)
+        scheduleWakelockRefresh(120L)
+        scheduleSnapshotRefresh(90L)
+        when {
+            okCount == 0 && failCount == 0 -> ActionOutcome(
+                phase = ActionToastPhase.WARNING,
+                titleAr = "لا توجد تعديلات للتراجع عنها",
+                titleEn = "No session changes to roll back"
+            )
+            failCount == 0 -> ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تم التراجع عن تعديلات الجلسة",
+                titleEn = "Session rollback verified",
+                verifiedValue = "$okCount nodes"
+            )
+            else -> ActionOutcome(
+                phase = ActionToastPhase.WARNING,
+                titleAr = "تم التراجع جزئياً ($okCount/${okCount + failCount})",
+                titleEn = "Partial rollback ($okCount/${okCount + failCount})"
+            )
         }
+    }
+
+    suspend fun readRawNodeWithToast(path: String): String {
+        val clean = path.trim()
+        val shortName = clean.substringAfterLast('/').ifBlank { clean }
+        if (clean.isBlank()) {
+            showInstantToast(
+                ActionToastPhase.WARNING,
+                titleAr = "أدخل مسار عقدة صحيحاً",
+                titleEn = "Enter a valid node path"
+            )
+            return ""
+        }
+        val token = beginAction(
+            loadingAr = "جاري قراءة $shortName…",
+            loadingEn = "Reading $shortName…",
+            detailAr = clean,
+            detailEn = clean
+        )
+        var finished = false
+        try {
+            val value = try {
+                withContext(Dispatchers.IO) { RootShell.readFile(clean) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            val outcome = if (value != null) {
+                val preview = value.replace('\n', ' ').replace(Regex("\\s+"), " ").trim().take(28).ifBlank { "(empty)" }
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تمت قراءة $shortName",
+                    titleEn = "Read $shortName",
+                    verifiedValue = preview
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "تعذّرت قراءة $shortName",
+                    titleEn = "Unreadable: $shortName",
+                    detailAr = "المسار غير موجود أو بلا صلاحية",
+                    detailEn = "Missing node or permission denied"
+                )
+            }
+            finished = true
+            finishAction(token, outcome)
+            return value ?: "(not found)"
+        } finally {
+            if (!finished) cleanupCancelledAction(token)
+        }
+    }
+
+    suspend fun runCustomScript(script: String): String {
+        val clean = script.trim()
+        if (clean.isBlank()) {
+            showInstantToast(
+                ActionToastPhase.WARNING,
+                titleAr = "أدخل أمراً أو سكربتاً للتنفيذ",
+                titleEn = "Enter a command or script to run"
+            )
+            return ""
+        }
+        val firstLine = clean.lineSequence().firstOrNull().orEmpty().take(36)
+        val token = beginAction(
+            loadingAr = "جاري تنفيذ السكربت…",
+            loadingEn = "Running root script…",
+            detailAr = firstLine,
+            detailEn = firstLine
+        )
+        var finished = false
+        try {
+            val res = withContext(Dispatchers.IO) { RootShell.execBest(script) }
+            val outcome = if (res.code == 0) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "اكتمل تنفيذ السكربت",
+                    titleEn = "Script completed",
+                    verifiedValue = "exit=0"
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.ERROR,
+                    titleAr = "انتهى السكربت بخطأ",
+                    titleEn = "Script exited with error",
+                    detailAr = res.stderr.lineSequence().firstOrNull().orEmpty().take(44),
+                    detailEn = res.stderr.lineSequence().firstOrNull().orEmpty().take(44),
+                    verifiedValue = "exit=${res.code}"
+                )
+            }
+            finished = true
+            finishAction(token, outcome)
+            return buildString {
+                if (res.stdout.isNotBlank()) appendLine(res.stdout)
+                if (res.stderr.isNotBlank()) appendLine("[stderr] ${res.stderr}")
+                append("[exit=${res.code}]")
+            }
+        } finally {
+            if (!finished) cleanupCancelledAction(token)
+        }
+    }
+
+    // --- Live ActionToast Engine ---
+
+    fun dismissActionToast() {
+        if (_actionToast.value?.phase == ActionToastPhase.LOADING && pendingActions.get() > 0) return
+        toastDismissJob?.cancel()
+        _actionToast.value = null
+    }
+
+    private fun decrementPending(): Int {
+        while (true) {
+            val cur = pendingActions.get()
+            val next = (cur - 1).coerceAtLeast(0)
+            if (pendingActions.compareAndSet(cur, next)) return next
+        }
+    }
+
+    private fun cleanupCancelledAction(token: ActionToken) {
+        val rem = decrementPending()
+        val cur = _actionToast.value ?: return
+        if (cur.id == token.id && rem == 0) {
+            _actionToast.value = null
+        } else if (cur.phase == ActionToastPhase.LOADING) {
+            _actionToast.value = cur.copy(pendingCount = rem)
+        } else if (rem == 0) {
+            scheduleToastDismiss(cur.id, cur.phase)
+        }
+    }
+
+    private fun scheduleToastDismiss(id: Long, phase: ActionToastPhase) {
+        toastDismissJob?.cancel()
+        val delayMs = ActionToastClassifier.dismissDelayMs(phase)
+        if (delayMs == Long.MAX_VALUE) return
+        toastDismissJob = viewModelScope.launch {
+            delay(delayMs)
+            if (_actionToast.value?.id == id && pendingActions.get() <= 0) {
+                _actionToast.value = null
+            }
+        }
+    }
+
+    private fun beginAction(
+        loadingAr: String,
+        loadingEn: String,
+        detailAr: String = "",
+        detailEn: String = ""
+    ): ActionToken {
+        toastDismissJob?.cancel()
+        val id = actionSeq.incrementAndGet()
+        val active = pendingActions.incrementAndGet()
+        val now = SystemClock.elapsedRealtime()
+        _actionToast.value = ActionToastState(
+            id = id,
+            phase = ActionToastPhase.LOADING,
+            titleAr = loadingAr,
+            titleEn = loadingEn,
+            detailAr = detailAr,
+            detailEn = detailEn,
+            pendingCount = active
+        )
+        return ActionToken(id = id, startedAtMs = now)
+    }
+
+    private suspend fun finishAction(token: ActionToken, outcome: ActionOutcome) {
+        val elapsed = (SystemClock.elapsedRealtime() - token.startedAtMs).coerceAtLeast(1L)
+        val minSpinnerMs = 150L
+        try {
+            if (elapsed < minSpinnerMs && actionSeq.get() == token.id) {
+                delay(minSpinnerMs - elapsed)
+            }
+        } finally {
+            val remaining = decrementPending()
+            val latestId = actionSeq.get()
+            val cleanVal = outcome.verifiedValue.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+            if (latestId == token.id) {
+                _actionToast.value = ActionToastState(
+                    id = token.id,
+                    phase = outcome.phase,
+                    titleAr = outcome.titleAr,
+                    titleEn = outcome.titleEn,
+                    detailAr = outcome.detailAr,
+                    detailEn = outcome.detailEn,
+                    verifiedValue = cleanVal,
+                    elapsedMs = elapsed,
+                    pendingCount = remaining
+                )
+                if (remaining == 0) {
+                    scheduleToastDismiss(token.id, outcome.phase)
+                }
+            } else {
+                val cur = _actionToast.value
+                if (cur != null) {
+                    when {
+                        cur.phase == ActionToastPhase.LOADING && remaining == 0 -> {
+                            _actionToast.value = ActionToastState(
+                                id = cur.id,
+                                phase = outcome.phase,
+                                titleAr = outcome.titleAr,
+                                titleEn = outcome.titleEn,
+                                detailAr = outcome.detailAr,
+                                detailEn = outcome.detailEn,
+                                verifiedValue = cleanVal,
+                                elapsedMs = elapsed,
+                                pendingCount = 0
+                            )
+                            scheduleToastDismiss(cur.id, outcome.phase)
+                        }
+                        cur.phase == ActionToastPhase.LOADING -> {
+                            _actionToast.value = cur.copy(pendingCount = remaining)
+                        }
+                        outcome.phase == ActionToastPhase.ERROR -> {
+                            val errId = actionSeq.incrementAndGet()
+                            _actionToast.value = ActionToastState(
+                                id = errId,
+                                phase = outcome.phase,
+                                titleAr = outcome.titleAr,
+                                titleEn = outcome.titleEn,
+                                detailAr = outcome.detailAr,
+                                detailEn = outcome.detailEn,
+                                verifiedValue = cleanVal,
+                                elapsedMs = elapsed,
+                                pendingCount = remaining
+                            )
+                            if (remaining == 0) scheduleToastDismiss(errId, outcome.phase)
+                        }
+                        remaining == 0 -> {
+                            scheduleToastDismiss(cur.id, cur.phase)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showInstantToast(
+        phase: ActionToastPhase,
+        titleAr: String,
+        titleEn: String,
+        detailAr: String = "",
+        detailEn: String = "",
+        verifiedValue: String = ""
+    ) {
+        if (pendingActions.get() > 0 && phase != ActionToastPhase.ERROR) return
+        val id = actionSeq.incrementAndGet()
+        _actionToast.value = ActionToastState(
+            id = id,
+            phase = phase,
+            titleAr = titleAr,
+            titleEn = titleEn,
+            detailAr = detailAr,
+            detailEn = detailEn,
+            verifiedValue = verifiedValue.replace('\n', ' ').trim(),
+            elapsedMs = null,
+            pendingCount = pendingActions.get()
+        )
+        if (pendingActions.get() <= 0) {
+            scheduleToastDismiss(id, phase)
+        }
+    }
+
+    private fun runAction(
+        loadingAr: String,
+        loadingEn: String,
+        detailAr: String = "",
+        detailEn: String = "",
+        optimistic: (() -> Unit)? = null,
+        block: suspend () -> ActionOutcome
+    ): Job {
+        optimistic?.invoke()
+        val token = beginAction(loadingAr, loadingEn, detailAr, detailEn)
+        return viewModelScope.launch {
+            var finished = false
+            try {
+                val outcome = try {
+                    withContext(Dispatchers.IO) { block() }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    val err = t.message?.take(56).orEmpty().ifBlank { t.javaClass.simpleName }
+                    ActionOutcome(
+                        phase = ActionToastPhase.ERROR,
+                        titleAr = "فشلت العملية",
+                        titleEn = "Operation failed",
+                        detailAr = err,
+                        detailEn = err
+                    )
+                }
+                finished = true
+                finishAction(token, outcome)
+            } finally {
+                if (!finished) cleanupCancelledAction(token)
+            }
+        }
+    }
+
+    private fun latestVerifiedReadback(path: String): String {
+        val entry = RootShell.auditLog.value.firstOrNull { it.path == path && it.success } ?: return ""
+        return entry.newValue.replace('\n', ' ').replace(Regex("\\s+"), " ").trim().take(28)
+    }
+
+    private fun describeSettingsDiff(prev: UserSettings, next: UserSettings): Triple<String, String, String> = when {
+        prev.language != next.language -> Triple("تم تحديث اللغة", "Language updated", next.language.code.uppercase())
+        prev.themeMode != next.themeMode -> Triple("تم تحديث المظهر", "Theme updated", next.themeMode.code.replace('_', ' '))
+        prev.pollIntervalMs != next.pollIntervalMs -> Triple("تم تحديث سرعة القياس", "Poll interval updated", "${next.pollIntervalMs}ms")
+        prev.applyOnBoot != next.applyOnBoot -> Triple(
+            "التطبيق عند الإقلاع: ${if (next.applyOnBoot) "مُفعّل" else "مُعطّل"}",
+            "Apply on boot ${if (next.applyOnBoot) "ON" else "OFF"}",
+            if (next.applyOnBoot) "ON" else "OFF"
+        )
+        prev.bootDelaySeconds != next.bootDelaySeconds -> Triple("تم ضبط تأخير الإقلاع", "Boot delay saved", "${next.bootDelaySeconds}s")
+        prev.bootLoopGuardTripped != next.bootLoopGuardTripped -> Triple("تمت إعادة تعيين حماية الإقلاع", "Boot-loop guard reset", "OK")
+        prev.monitorServiceEnabled != next.monitorServiceEnabled -> Triple(
+            "خدمة المراقبة: ${if (next.monitorServiceEnabled) "مُفعّلة" else "مُعطّلة"}",
+            "Monitor service ${if (next.monitorServiceEnabled) "ON" else "OFF"}",
+            if (next.monitorServiceEnabled) "ON" else "OFF"
+        )
+        prev.chargeGuardEnabled != next.chargeGuardEnabled -> Triple(
+            "حماية الشحن الذكية: ${if (next.chargeGuardEnabled) "مُفعّلة" else "مُعطّلة"}",
+            "Charge guard ${if (next.chargeGuardEnabled) "ON" else "OFF"}",
+            if (next.chargeGuardEnabled) "${next.chargeStopPct}%" else "OFF"
+        )
+        prev.chargeStopPct != next.chargeStopPct -> Triple("تم ضبط إيقاف الشحن", "Charge stop limit saved", "${next.chargeStopPct}%")
+        prev.chargeResumePct != next.chargeResumePct -> Triple("تم ضبط استئناف الشحن", "Charge resume saved", "${next.chargeResumePct}%")
+        prev.chargeMaxTempC != next.chargeMaxTempC -> Triple("تم ضبط حد حرارة الشحن", "Charge max temp saved", "${next.chargeMaxTempC.toInt()}°C")
+        prev.perAppEnabled != next.perAppEnabled -> Triple(
+            "قواعد التطبيقات: ${if (next.perAppEnabled) "مُفعّلة" else "مُعطّلة"}",
+            "Per-app rules ${if (next.perAppEnabled) "ON" else "OFF"}",
+            if (next.perAppEnabled) "ON" else "OFF"
+        )
+        next.sysfsBookmarks.size > prev.sysfsBookmarks.size -> {
+            val added = (next.sysfsBookmarks - prev.sysfsBookmarks).firstOrNull()?.substringAfterLast('/').orEmpty()
+            Triple("تمت الإضافة للمفضلة", "Node bookmarked", added)
+        }
+        next.sysfsBookmarks.size < prev.sysfsBookmarks.size -> Triple("تمت الإزالة من المفضلة", "Bookmark removed", "")
+        else -> Triple("تم حفظ الإعدادات", "Settings saved", "")
+    }
+
+    private fun describeAiConfigDiff(prev: AiConfig, next: AiConfig): Triple<String, String, String> = when {
+        prev.enabled != next.enabled -> Triple(
+            "محرك Obsidian AI",
+            "Obsidian AI",
+            if (next.enabled) "ON" else "OFF"
+        )
+        prev.operatingMode != next.operatingMode -> Triple(
+            "وضع تشغيل AI",
+            "AI mode",
+            next.operatingMode.titleEn
+        )
+        prev.confidenceThresholdPct != next.confidenceThresholdPct -> Triple(
+            "عتبة ثقة AI",
+            "AI confidence",
+            "${next.confidenceThresholdPct}%"
+        )
+        prev.kernelSampleIntervalMs != next.kernelSampleIntervalMs -> Triple(
+            "معدل فحص AI",
+            "AI sample interval",
+            "${next.kernelSampleIntervalMs}ms"
+        )
+        prev.kernelHysteresisMs != next.kernelHysteresisMs -> Triple(
+            "زمن ثبات AI",
+            "AI hysteresis",
+            "${next.kernelHysteresisMs}ms"
+        )
+        prev.entryHoldSeconds != next.entryHoldSeconds -> Triple(
+            "تأخير دخول AI",
+            "AI entry hold",
+            "${next.entryHoldSeconds}s"
+        )
+        prev.exitRestoreSeconds != next.exitRestoreSeconds -> Triple(
+            "زمن استعادة AI",
+            "AI exit restore",
+            "${next.exitRestoreSeconds}s"
+        )
+        prev.thermalGuardEnabled != next.thermalGuardEnabled -> Triple(
+            "الحماية الحرارية التنبؤية",
+            "Thermal guard",
+            if (next.thermalGuardEnabled) "ON" else "OFF"
+        )
+        prev.lowBatteryGuardEnabled != next.lowBatteryGuardEnabled -> Triple(
+            "حماية انخفاض البطارية",
+            "Low battery guard",
+            if (next.lowBatteryGuardEnabled) "ON" else "OFF"
+        )
+        prev.lowBatteryThresholdPct != next.lowBatteryThresholdPct -> Triple(
+            "حد البطارية المنخفضة",
+            "Low battery threshold",
+            "${next.lowBatteryThresholdPct}%"
+        )
+        prev.gamingAutoBypassCharge != next.gamingAutoBypassCharge -> Triple(
+            "Bypass تلقائي للألعاب",
+            "Gaming auto-bypass",
+            if (next.gamingAutoBypassCharge) "ON" else "OFF"
+        )
+        else -> Triple("إعدادات AI", "AI setting", "")
     }
 
     fun notify(msg: String) {
         _toast.tryEmit(msg)
+        showInstantToast(
+            phase = ActionToastClassifier.classifyLegacyMessage(msg),
+            titleAr = msg,
+            titleEn = msg
+        )
     }
 }

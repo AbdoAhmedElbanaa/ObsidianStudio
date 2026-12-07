@@ -8,16 +8,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.abdoelbanaa.obsidianstudio.ui.ObsidianViewModel
+import com.abdoelbanaa.obsidianstudio.ui.components.ObsidianActionToastOverlay
 import com.abdoelbanaa.obsidianstudio.ui.components.ObsidianIcons
 import com.abdoelbanaa.obsidianstudio.ui.screens.*
 import com.abdoelbanaa.obsidianstudio.ui.theme.LocalIsArabic
@@ -28,9 +31,10 @@ private enum class MainTab(
     val titleEn: String,
     val icon: ImageVector
 ) {
-    DASHBOARD("القيادة", "Dashboard", ObsidianIcons.Dashboard),
-    OBSIDIAN_AI("الذكاء AI", "Obsidian AI", ObsidianIcons.AiBrain),
-    TUNING("التحكم", "Tuning", ObsidianIcons.Tune),
+    DASHBOARD("القيادة", "Home", ObsidianIcons.Dashboard),
+    OBSIDIAN_AI("الذكاء", "AI", ObsidianIcons.AiBrain),
+    TUNING("التحكم", "Tune", ObsidianIcons.Tune),
+    WAKELOCK("Wakelock", "Wakelock", ObsidianIcons.Wakelock),
     BATTERY("البطارية", "Battery", ObsidianIcons.Battery),
     REPORTS("التقارير", "Reports", ObsidianIcons.Report)
 }
@@ -59,7 +63,7 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
     var tuningSection by remember { mutableStateOf(TuningSection.HUB) }
     var aiSubTab by remember { mutableStateOf(AiTabMode.LIVE_AI) }
     var aiSettingsOpen by remember { mutableStateOf(false) }
-    val snackbarHostState = remember { SnackbarHostState() }
+    val actionToast by vm.actionToast.collectAsState()
     val isAr = LocalIsArabic.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -79,13 +83,6 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
         }
     }
 
-    LaunchedEffect(Unit) {
-        vm.toast.collect { msg ->
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
-        }
-    }
-
     BackHandler(enabled = (activeTab == MainTab.TUNING && tuningSection != TuningSection.HUB) || (activeTab == MainTab.OBSIDIAN_AI && aiSettingsOpen)) {
         if (activeTab == MainTab.OBSIDIAN_AI && aiSettingsOpen) {
             aiSettingsOpen = false
@@ -96,7 +93,6 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             NavigationBar(tonalElevation = 3.dp) {
                 for (tab in MainTab.entries) {
@@ -112,11 +108,13 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
                             }
                             activeTab = tab
                         },
-                        icon = { Icon(tab.icon, contentDescription = null) },
+                        icon = { Icon(tab.icon, contentDescription = null, modifier = Modifier.size(21.dp)) },
                         label = {
                             Text(
                                 text = if (isAr) tab.titleAr else tab.titleEn,
+                                fontSize = 10.sp,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             )
@@ -141,7 +139,8 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
                     onOpenThermal = { tuningSection = TuningSection.THERMAL; activeTab = MainTab.TUNING },
                     onOpenProfiles = { aiSubTab = AiTabMode.PROFILES; aiSettingsOpen = false; activeTab = MainTab.OBSIDIAN_AI },
                     onOpenAi = { aiSubTab = AiTabMode.LIVE_AI; aiSettingsOpen = false; activeTab = MainTab.OBSIDIAN_AI },
-                    onOpenAiSettings = { aiSubTab = AiTabMode.LIVE_AI; aiSettingsOpen = true; activeTab = MainTab.OBSIDIAN_AI }
+                    onOpenAiSettings = { aiSubTab = AiTabMode.LIVE_AI; aiSettingsOpen = true; activeTab = MainTab.OBSIDIAN_AI },
+                    onOpenWakelock = { activeTab = MainTab.WAKELOCK }
                 )
                 MainTab.OBSIDIAN_AI -> ObsidianAiScreen(
                     vm = vm,
@@ -152,11 +151,25 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
                 MainTab.TUNING -> TuningHubScreen(
                     vm = vm,
                     activeSection = tuningSection,
-                    onSelectSection = { tuningSection = it }
+                    onSelectSection = { tuningSection = it },
+                    onOpenWakelock = { activeTab = MainTab.WAKELOCK }
                 )
-                MainTab.BATTERY -> BatteryLabScreen(vm = vm)
+                MainTab.WAKELOCK -> WakelockPowerScreen(
+                    vm = vm,
+                    onOpenBattery = { activeTab = MainTab.BATTERY }
+                )
+                MainTab.BATTERY -> BatteryLabScreen(
+                    vm = vm,
+                    onOpenWakelock = { activeTab = MainTab.WAKELOCK }
+                )
                 MainTab.REPORTS -> ReportsToolsScreen(vm = vm)
             }
+
+            ObsidianActionToastOverlay(
+                state = actionToast,
+                onDismiss = { vm.dismissActionToast() },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
         }
     }
 }
