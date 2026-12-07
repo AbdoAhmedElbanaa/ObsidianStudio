@@ -91,6 +91,15 @@ object KernelPaths {
         "$BATTERY_ROOT/input_suspend"             // Fallback (1=suspend, 0=resume)
     )
 
+    // Obsidian Fast-Charge & True-Charge Engine (/sys/kernel/obsidian_chg/)
+    const val OBSIDIAN_CHG_ROOT = "/sys/kernel/obsidian_chg"
+    const val OBSIDIAN_CHG_MODE = "$OBSIDIAN_CHG_ROOT/fast_charge_mode"
+    const val OBSIDIAN_CHG_TRUE_CHARGE = "$OBSIDIAN_CHG_ROOT/true_charge_enabled"
+    const val OBSIDIAN_CHG_USB_FAST = "$OBSIDIAN_CHG_ROOT/usb_fast_charge"
+    const val OBSIDIAN_CHG_CUSTOM_FCC = "$OBSIDIAN_CHG_ROOT/custom_fcc_ma"
+    const val OBSIDIAN_CHG_CRIT_TEMP = "$OBSIDIAN_CHG_ROOT/crit_temp_c"
+    const val OBSIDIAN_CHG_STATUS = "$OBSIDIAN_CHG_ROOT/status"
+
     // Thermal
     const val THERMAL_ROOT = "/sys/class/thermal"
     const val XIAOMI_THERMAL_SCONFIG = "/sys/class/thermal/thermal_message/sconfig"

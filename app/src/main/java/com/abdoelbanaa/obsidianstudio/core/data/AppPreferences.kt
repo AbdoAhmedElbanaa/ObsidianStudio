@@ -6,6 +6,7 @@ import com.abdoelbanaa.obsidianstudio.core.ai.AiConfig
 import com.abdoelbanaa.obsidianstudio.core.model.AppLanguage
 import com.abdoelbanaa.obsidianstudio.core.model.AppThemeMode
 import com.abdoelbanaa.obsidianstudio.core.model.DisplayConfig
+import com.abdoelbanaa.obsidianstudio.core.model.FastChargeConfig
 import com.abdoelbanaa.obsidianstudio.core.model.VibrationConfig
 import com.abdoelbanaa.obsidianstudio.core.model.VibrationPreset
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,9 @@ data class UserSettings(
             "/sys/class/kgsl/kgsl-3d0/devfreq/governor",
             "/sys/class/kgsl/kgsl-3d0/idle_timer",
             "/sys/block/sda/queue/scheduler",
+            "/sys/kernel/obsidian_chg/fast_charge_mode",
+            "/sys/kernel/obsidian_chg/true_charge_enabled",
+            "/sys/kernel/obsidian_chg/status",
             "/proc/sys/vm/stat_interval",
             "/proc/sys/vm/dirty_writeback_centisecs",
             "/proc/sys/vm/swappiness",
@@ -69,6 +73,9 @@ class AppPreferences(context: Context) {
 
     private val _displayConfig = MutableStateFlow(readDisplayConfig())
     val displayConfig: StateFlow<DisplayConfig> = _displayConfig.asStateFlow()
+
+    private val _fastChargeConfig = MutableStateFlow(readFastChargeConfig())
+    val fastChargeConfig: StateFlow<FastChargeConfig> = _fastChargeConfig.asStateFlow()
 
     private fun readAiConfig(): AiConfig {
         val raw = prefs.getString("ai_config_json", null) ?: return AiConfig()
@@ -136,6 +143,32 @@ class AppPreferences(context: Context) {
         val next = transform(_displayConfig.value)
         prefs.edit().putString("display_config_json", json.encodeToString(next)).commit()
         _displayConfig.value = next
+        return next
+    }
+
+    private fun readFastChargeConfig(): FastChargeConfig {
+        val raw = prefs.getString("fast_charge_config_json", null) ?: return FastChargeConfig()
+        return try {
+            val decoded = json.decodeFromString<FastChargeConfig>(raw)
+            decoded.copy(
+                mode = decoded.mode.coerceIn(0, 2),
+                critTempC = decoded.critTempC.coerceIn(44, 50),
+                customFccMa = if (decoded.customFccMa <= 0) 0 else decoded.customFccMa.coerceIn(1000, 6000)
+            )
+        } catch (_: Throwable) {
+            FastChargeConfig()
+        }
+    }
+
+    fun updateFastChargeConfig(transform: (FastChargeConfig) -> FastChargeConfig): FastChargeConfig {
+        val rawNext = transform(_fastChargeConfig.value)
+        val next = rawNext.copy(
+            mode = rawNext.mode.coerceIn(0, 2),
+            critTempC = rawNext.critTempC.coerceIn(44, 50),
+            customFccMa = if (rawNext.customFccMa <= 0) 0 else rawNext.customFccMa.coerceIn(1000, 6000)
+        )
+        prefs.edit().putString("fast_charge_config_json", json.encodeToString(next)).commit()
+        _fastChargeConfig.value = next
         return next
     }
 

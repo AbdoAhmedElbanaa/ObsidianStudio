@@ -31,6 +31,7 @@ class BootApplyReceiver : BroadcastReceiver() {
         val aiCfg = app.preferences.aiConfig.value
         val vibCfg = app.preferences.vibrationConfig.value
         val dispCfg = app.preferences.displayConfig.value
+        val fcCfg = app.preferences.fastChargeConfig.value
 
         if (cfg.monitorServiceEnabled || cfg.chargeGuardEnabled || cfg.perAppEnabled || aiCfg.enabled) {
             ObsidianMonitorService.syncState(context, true)
@@ -39,8 +40,9 @@ class BootApplyReceiver : BroadcastReceiver() {
         val shouldApplyProfile = cfg.applyOnBoot
         val shouldApplyVibration = vibCfg.hasCustomSaved && vibCfg.applyOnBoot
         val shouldApplyDisplay = dispCfg.hasCustomSaved && dispCfg.applyOnBoot
+        val shouldApplyFastCharge = fcCfg.hasCustomSaved && fcCfg.applyOnBoot
 
-        if (!shouldApplyProfile && !shouldApplyVibration && !shouldApplyDisplay) return
+        if (!shouldApplyProfile && !shouldApplyVibration && !shouldApplyDisplay && !shouldApplyFastCharge) return
 
         // Boot-Loop Safety Guard for CPU/kernel profile apply
         var applyProfileSafe = shouldApplyProfile
@@ -49,7 +51,7 @@ class BootApplyReceiver : BroadcastReceiver() {
             app.preferences.update { it.copy(applyOnBoot = false, bootLoopGuardTripped = true) }
             notifyBoot(context, "Boot-Loop Guard Triggered", "Profile Apply-on-Boot disabled automatically for safety.", false)
             applyProfileSafe = false
-            if (!shouldApplyVibration && !shouldApplyDisplay) return
+            if (!shouldApplyVibration && !shouldApplyDisplay && !shouldApplyFastCharge) return
         }
 
         val pending = goAsync()
@@ -85,6 +87,18 @@ class BootApplyReceiver : BroadcastReceiver() {
                     val (dispApplied, _) = app.kernelRepository.applyDisplayConfig(dispCfg)
                     if (dispApplied > 0) {
                         summaryParts.add("Display ($dispApplied knobs)")
+                    }
+                }
+
+                if (shouldApplyFastCharge) {
+                    val (fcApplied, _) = app.kernelRepository.applyFastChargeConfig(fcCfg)
+                    if (fcApplied > 0) {
+                        val modeLabel = when (fcCfg.mode) {
+                            2 -> "Turbo"
+                            1 -> "Fast"
+                            else -> "Stock"
+                        }
+                        summaryParts.add("FastCharge $modeLabel ($fcApplied)")
                     }
                 }
 

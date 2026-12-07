@@ -1254,12 +1254,76 @@ class KernelRepository {
     }
 
     suspend fun setMaxChargeCurrentMa(ma: Int): Boolean {
+        val clamped = ma.coerceIn(0, 6000)
+        // Prefer Obsidian Fast-Charge Engine custom_fcc_ma when present so it actually works with voter unlock
+        val ochgOk = if (clamped == 0 || clamped >= 1000) {
+            RootShell.writeNode(
+                KernelPaths.OBSIDIAN_CHG_CUSTOM_FCC,
+                clamped.toString(),
+                label = if (clamped == 0) "Obsidian Custom FCC (Auto)" else "Obsidian Custom FCC (${clamped}mA)"
+            )
+        } else false
+        if (ochgOk) return true
         val ua = ma.coerceIn(300, 6000) * 1000
         return RootShell.writeNode(
             "${KernelPaths.BATTERY_ROOT}/constant_charge_current_max",
             ua.toString(),
             label = "Max Charge Current (${ma}mA)"
         )
+    }
+
+    suspend fun setFastChargeMode(mode: Int): Boolean {
+        val m = mode.coerceIn(0, 2)
+        val label = when (m) {
+            2 -> "Fast Charge Mode: Max Turbo (2)"
+            1 -> "Fast Charge Mode: Fast (1)"
+            else -> "Fast Charge Mode: Stock (0)"
+        }
+        return RootShell.writeNode(KernelPaths.OBSIDIAN_CHG_MODE, m.toString(), label = label)
+    }
+
+    suspend fun setTrueChargeEnabled(enabled: Boolean): Boolean =
+        RootShell.writeNode(
+            KernelPaths.OBSIDIAN_CHG_TRUE_CHARGE,
+            if (enabled) "1" else "0",
+            label = "True-Charge Anti-Phantom (${if (enabled) "ON" else "OFF"})"
+        )
+
+    suspend fun setUsbFastCharge(enabled: Boolean): Boolean =
+        RootShell.writeNode(
+            KernelPaths.OBSIDIAN_CHG_USB_FAST,
+            if (enabled) "1" else "0",
+            label = "USB/PC Fast Charge (${if (enabled) "ON" else "OFF"})"
+        )
+
+    suspend fun setCustomFccMa(ma: Int): Boolean {
+        val v = if (ma <= 0) 0 else ma.coerceIn(1000, 6000)
+        return RootShell.writeNode(
+            KernelPaths.OBSIDIAN_CHG_CUSTOM_FCC,
+            v.toString(),
+            label = if (v == 0) "Custom FCC: Auto (Board Max)" else "Custom FCC: ${v}mA"
+        )
+    }
+
+    suspend fun setFastChargeCritTempC(tempC: Int): Boolean {
+        val clamped = tempC.coerceIn(44, 50)
+        return RootShell.writeNode(
+            KernelPaths.OBSIDIAN_CHG_CRIT_TEMP,
+            clamped.toString(),
+            label = "Critical Charge Temp Cutoff (${clamped}°C)"
+        )
+    }
+
+    suspend fun applyFastChargeConfig(config: FastChargeConfig): Pair<Int, Int> {
+        var applied = 0
+        var total = 0
+        // Write safety threshold & true-charge BEFORE unlocking fast charge mode
+        total++; if (setFastChargeCritTempC(config.critTempC)) applied++
+        total++; if (setTrueChargeEnabled(config.trueChargeEnabled)) applied++
+        total++; if (setUsbFastCharge(config.usbFastCharge)) applied++
+        total++; if (setCustomFccMa(config.customFccMa)) applied++
+        total++; if (setFastChargeMode(config.mode)) applied++
+        return applied to total
     }
 
     suspend fun loadTopWakelocks(): List<WakelockEntry> = withContext(Dispatchers.IO) {

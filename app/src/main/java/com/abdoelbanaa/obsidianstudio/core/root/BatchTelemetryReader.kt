@@ -91,6 +91,8 @@ class BatchTelemetryReader {
             rd "/sys/class/power_supply/usb/real_type"
             [ -z "${'$'}V" ] && rd "/sys/class/power_supply/usb/type"
             echo "usb_type=${'$'}V"
+            echo "===OBSIDIAN_CHG==="
+            [ -r /sys/kernel/obsidian_chg/status ] && cat /sys/kernel/obsidian_chg/status 2>/dev/null
             echo "===THERM==="
             for z in /sys/class/thermal/thermal_zone*; do
                 [ -d "${'$'}z" ] || continue
@@ -170,6 +172,8 @@ class BatchTelemetryReader {
         val suspended = (batMap["battery_charging_enabled"]?.trim() == "0") ||
             (batMap["charging_enabled"]?.trim() == "0") ||
             (batMap["input_suspend"]?.trim() == "1")
+
+        val chargingTruth = KernelParsers.parseChargingTruthStatus(sections["OBSIDIAN_CHG"].orEmpty())
 
         val thermals = sections["THERM"].orEmpty().mapNotNull { line ->
             val p = line.split('|')
@@ -271,7 +275,8 @@ class BatchTelemetryReader {
             adrenoIdlerSupported = adrenoIdlerSupported,
             adrenoIdlerActive = adrenoIdlerActive,
             lpmDeepSleepSupported = lpmSupported,
-            lpmDeepSleepEnabled = lpmEnabled
+            lpmDeepSleepEnabled = lpmEnabled,
+            chargingTruth = chargingTruth
         )
     }
 

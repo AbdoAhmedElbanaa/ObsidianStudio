@@ -114,7 +114,54 @@ data class HardwareSnapshot(
     val adrenoIdlerSupported: Boolean = false,
     val adrenoIdlerActive: Boolean = false,
     val lpmDeepSleepSupported: Boolean = false,
-    val lpmDeepSleepEnabled: Boolean = false
+    val lpmDeepSleepEnabled: Boolean = false,
+    val chargingTruth: ChargingTruthTelemetry = ChargingTruthTelemetry()
+)
+
+@Serializable
+data class FastChargeConfig(
+    val mode: Int = 0,                      // 0=Stock, 1=Fast Charge, 2=Max Turbo
+    val trueChargeEnabled: Boolean = true,  // Two-stage anti-phantom CV saturation (ON by default)
+    val usbFastCharge: Boolean = false,     // PC USB SDP boost (500mA -> 1000/1500mA w/ AICL)
+    val customFccMa: Int = 0,               // 0=Auto board max, else 1000..board_max_fcc_ma
+    val critTempC: Int = 49,                // Emergency stop temp (44..50C; soft = crit - 1C -> 48/49C)
+    val applyOnBoot: Boolean = false,
+    val hasCustomSaved: Boolean = false
+)
+
+@Serializable
+data class ChargingTruthTelemetry(
+    val supported: Boolean = false,
+    val mode: Int = 0,
+    val trueChargeEnabled: Boolean = true,
+    val usbFastCharge: Boolean = false,
+    val customFccMa: Int = 0,
+    val softTempC: Int = 48,
+    val critTempC: Int = 49,
+    val usbPresent: Boolean = false,
+    val guardState: String = "OK",          // OK | SOFT_THERM | CRIT_STOP | COLD_STOP | BYPASS
+    val stage: String = "IDLE",             // IDLE | STAGE1_BULK | STAGE2_TRUE_CV
+    val boardMaxFccMa: Int = 0,
+    val effFccMa: Int = 0,
+    val fccVoter: String = "NONE",
+    val effIclMa: Int = 0,
+    val iclVoter: String = "NONE",
+    val effFvMv: Int = 0,
+    val fvVoter: String = "NONE",
+    val cpEnabled: Boolean = false,
+    val cpVoter: String = "NONE",
+    val vbusMv: Int = 0,
+    val ibusMa: Int = 0,
+    val inputPowerW: Float = 0f,
+    val vbatMv: Int = 0,
+    val ibatMa: Int = 0,
+    val rawSoc: Int = -1,
+    val msoc: Int = -1,
+    val ccSoc: Int = -1,
+    val itermMa: Int = 220,
+    val realType: String = "NONE",
+    val pdVerified: Boolean = false,
+    val ffcActive: Boolean = false
 )
 
 @Serializable

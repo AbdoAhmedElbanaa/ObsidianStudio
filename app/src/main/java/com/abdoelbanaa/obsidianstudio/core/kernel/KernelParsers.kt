@@ -1,5 +1,6 @@
 package com.abdoelbanaa.obsidianstudio.core.kernel
 
+import com.abdoelbanaa.obsidianstudio.core.model.ChargingTruthTelemetry
 import com.abdoelbanaa.obsidianstudio.core.model.CpuIdleStateInfo
 import com.abdoelbanaa.obsidianstudio.core.model.DmesgLine
 import com.abdoelbanaa.obsidianstudio.core.model.FreqResidency
@@ -411,4 +412,54 @@ object KernelParsers {
 
     fun percentToGain(pct: Int): Int =
         ((pct.coerceIn(0, 199) * 128f) / 100f).roundToInt().coerceIn(0, 255)
+
+    fun parseChargingTruthStatus(lines: List<String>): ChargingTruthTelemetry {
+        if (lines.isEmpty()) return ChargingTruthTelemetry(supported = false)
+        val kv = LinkedHashMap<String, String>(lines.size)
+        for (line in lines) {
+            val idx = line.indexOf('=')
+            if (idx > 0) {
+                kv[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
+            }
+        }
+        if ("mode" !in kv && "guard_state" !in kv && "eff_fcc_ma" !in kv) {
+            return ChargingTruthTelemetry(supported = false)
+        }
+        val vbusMv = (kv["vbus_mv"]?.toIntOrNull() ?: 0).coerceAtLeast(0)
+        val ibusMa = abs(kv["ibus_ma"]?.toIntOrNull() ?: 0)
+        val inputW = (vbusMv.toFloat() * ibusMa.toFloat()) / 1_000_000f
+        return ChargingTruthTelemetry(
+            supported = true,
+            mode = (kv["mode"]?.toIntOrNull() ?: 0).coerceIn(0, 2),
+            trueChargeEnabled = parseKernelBool(kv["true_chg"], true),
+            usbFastCharge = parseKernelBool(kv["usb_fc"], false),
+            customFccMa = (kv["custom_fcc_ma"]?.toIntOrNull() ?: 0).coerceAtLeast(0),
+            softTempC = (kv["soft_temp_c"]?.toIntOrNull() ?: 48).coerceIn(43, 49),
+            critTempC = (kv["crit_temp_c"]?.toIntOrNull() ?: 49).coerceIn(44, 50),
+            usbPresent = parseKernelBool(kv["usb_present"], false),
+            guardState = kv["guard_state"].orEmpty().ifBlank { "OK" },
+            stage = kv["stage"].orEmpty().ifBlank { "IDLE" },
+            boardMaxFccMa = (kv["board_max_fcc_ma"]?.toIntOrNull() ?: 0).coerceAtLeast(0),
+            effFccMa = (kv["eff_fcc_ma"]?.toIntOrNull() ?: 0).coerceAtLeast(0),
+            fccVoter = kv["fcc_voter"].orEmpty().ifBlank { "NONE" },
+            effIclMa = (kv["eff_icl_ma"]?.toIntOrNull() ?: 0).coerceAtLeast(0),
+            iclVoter = kv["icl_voter"].orEmpty().ifBlank { "NONE" },
+            effFvMv = (kv["eff_fv_mv"]?.toIntOrNull() ?: 0).coerceAtLeast(0),
+            fvVoter = kv["fv_voter"].orEmpty().ifBlank { "NONE" },
+            cpEnabled = parseKernelBool(kv["cp_en"], false),
+            cpVoter = kv["cp_voter"].orEmpty().ifBlank { "NONE" },
+            vbusMv = vbusMv,
+            ibusMa = ibusMa,
+            inputPowerW = inputW,
+            vbatMv = (kv["vbat_mv"]?.toIntOrNull() ?: 0).coerceAtLeast(0),
+            ibatMa = kv["ibat_ma"]?.toIntOrNull() ?: 0,
+            rawSoc = kv["raw_soc"]?.toIntOrNull() ?: -1,
+            msoc = kv["msoc"]?.toIntOrNull() ?: -1,
+            ccSoc = kv["cc_soc"]?.toIntOrNull() ?: -1,
+            itermMa = abs(kv["iterm_ma"]?.toIntOrNull() ?: 220),
+            realType = kv["real_type"].orEmpty().ifBlank { "NONE" },
+            pdVerified = parseKernelBool(kv["pd_verifed"], false),
+            ffcActive = parseKernelBool(kv["ffc_active"], false)
+        )
+    }
 }
