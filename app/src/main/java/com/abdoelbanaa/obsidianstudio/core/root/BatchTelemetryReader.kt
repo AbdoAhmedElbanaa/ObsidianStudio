@@ -93,6 +93,19 @@ class BatchTelemetryReader {
             echo "usb_type=${'$'}V"
             echo "===OBSIDIAN_CHG==="
             [ -r /sys/kernel/obsidian_chg/status ] && cat /sys/kernel/obsidian_chg/status 2>/dev/null
+            echo "===WLBLOCK==="
+            if [ -d /sys/class/misc/boeffla_wakelock_blocker ]; then
+                echo "ok=1"
+                rd "/sys/class/misc/boeffla_wakelock_blocker/enabled"; echo "en=${'$'}{V:-1}"
+                rd "/sys/class/misc/boeffla_wakelock_blocker/wakelock_blocker"; echo "list=${'$'}V"
+                if [ -r /sys/class/misc/boeffla_wakelock_blocker/stats ]; then
+                    while IFS= read -r wline; do
+                        case "${'$'}wline" in
+                            active_rules=*|total_blocked_events=*) echo "${'$'}wline" ;;
+                        esac
+                    done < /sys/class/misc/boeffla_wakelock_blocker/stats
+                fi
+            fi
             echo "===THERM==="
             for z in /sys/class/thermal/thermal_zone*; do
                 [ -d "${'$'}z" ] || continue
@@ -174,6 +187,12 @@ class BatchTelemetryReader {
             (batMap["input_suspend"]?.trim() == "1")
 
         val chargingTruth = KernelParsers.parseChargingTruthStatus(sections["OBSIDIAN_CHG"].orEmpty())
+        val wlMap = parseKeyValues(sections["WLBLOCK"].orEmpty())
+        val wlSupported = wlMap["ok"] == "1"
+        val wlEnabled = wlSupported && KernelParsers.parseKernelBool(wlMap["en"], true)
+        val wlRulesCount = wlMap["active_rules"]?.toIntOrNull()
+            ?: KernelParsers.parseSemicolonRuleList(wlMap["list"]).size
+        val wlBlockedTotal = wlMap["total_blocked_events"]?.toLongOrNull() ?: 0L
 
         val thermals = sections["THERM"].orEmpty().mapNotNull { line ->
             val p = line.split('|')
@@ -276,7 +295,11 @@ class BatchTelemetryReader {
             adrenoIdlerActive = adrenoIdlerActive,
             lpmDeepSleepSupported = lpmSupported,
             lpmDeepSleepEnabled = lpmEnabled,
-            chargingTruth = chargingTruth
+            chargingTruth = chargingTruth,
+            wakelockBlockerSupported = wlSupported,
+            wakelockBlockerEnabled = wlEnabled,
+            wakelockBlockedRulesCount = wlRulesCount,
+            wakelockTotalBlockedEvents = wlBlockedTotal
         )
     }
 
@@ -285,7 +308,8 @@ class BatchTelemetryReader {
             echo "ver=$(cat /proc/sys/kernel/osrelease 2>/dev/null)"
             echo "banner=$(cat /proc/version 2>/dev/null)"
             echo "ksu=$( ([ -d /data/adb/ksu ] || [ -e /proc/ksu ] || [ -x /data/adb/ksud ]) && echo 1 || echo 0 )"
-            echo "susfs_bin=$( [ -e /data/adb/ksu/bin/ksu_susfs ] && echo 1 || echo 0 )"
+            echo "susfs_bin=$( ([ -e /data/adb/ksu/bin/ksu_susfs ] || [ -d /data/adb/modules/susfs4ksu ]) && echo 1 || echo 0 )"
+            echo "nomount_live=$( (ls -d /data/adb/modules/*nomount* >/dev/null 2>&1 || dmesg 2>/dev/null | grep -qi 'nomount:.*loaded') && echo 1 || echo 0 )"
         """.trimIndent()
         val res = if (rootOk) RootShell.execRoot(cmd) else RootShell.exec(cmd)
         val kv = parseKeyValues(res.out)
@@ -299,9 +323,11 @@ class BatchTelemetryReader {
             osrel.isNotBlank() -> osrel
             else -> System.getProperty("os.version").orEmpty()
         }
+        val bannerSpoofed = (banner.contains("Obsidian", ignoreCase = true) || osrel.contains("Obsidian", ignoreCase = true)) &&
+            banner.isNotBlank() && osrel.isNotBlank() && !banner.contains(osrel)
         cachedKsu = kv["ksu"] == "1" || kcfg.contains("CONFIG_KSU=y")
-        cachedSusfs = kv["susfs_bin"] == "1" || kcfg.contains("CONFIG_KSU_SUSFS=y")
-        cachedNomount = kcfg.contains("CONFIG_NOMOUNT=y")
+        cachedSusfs = kv["susfs_bin"] == "1" || bannerSpoofed || kcfg.contains("CONFIG_KSU_SUSFS=y")
+        cachedNomount = kv["nomount_live"] == "1" || kcfg.contains("CONFIG_NOMOUNT=y")
         staticProbedOnce = true
         if (rootOk) staticProbedWithRoot = true
     }
