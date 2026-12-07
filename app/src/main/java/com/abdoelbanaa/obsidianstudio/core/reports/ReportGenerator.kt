@@ -26,7 +26,9 @@ data class FullDiagnosticBundle(
     val recentDmesgIssues: List<DmesgLine>,
     val recentAuditEntries: List<ChangeAuditEntry>,
     val aiLiveState: AiInferenceResult? = null,
-    val recentAiDecisions: List<AiDecisionEvent> = emptyList()
+    val recentAiDecisions: List<AiDecisionEvent> = emptyList(),
+    val wakelockState: WakelockStudioState? = null,
+    val dozeState: DozeState? = null
 )
 
 class ReportGenerator(
@@ -45,7 +47,9 @@ class ReportGenerator(
         dmesgIssues: List<DmesgLine>,
         auditEntries: List<ChangeAuditEntry>,
         aiLiveState: AiInferenceResult? = null,
-        aiDecisions: List<AiDecisionEvent> = emptyList()
+        aiDecisions: List<AiDecisionEvent> = emptyList(),
+        wakelockState: WakelockStudioState? = null,
+        dozeState: DozeState? = null
     ): SavedReportMeta {
         val now = System.currentTimeMillis()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now))
@@ -64,7 +68,9 @@ class ReportGenerator(
             recentDmesgIssues = dmesgIssues.take(80),
             recentAuditEntries = auditEntries.take(50),
             aiLiveState = aiLiveState,
-            recentAiDecisions = aiDecisions.take(30)
+            recentAiDecisions = aiDecisions.take(30),
+            wakelockState = wakelockState,
+            dozeState = dozeState
         )
 
         val mdContent = buildMarkdown(title, bundle)
@@ -126,13 +132,37 @@ class ReportGenerator(
         appendLine("## 3. Battery, Power & Thermal Analytics")
         appendLine("- **Battery:** ${s.batteryPct}% (${s.batteryStatus}) | ${s.batteryCurrentMa} mA @ ${s.batteryVoltageMv} mV (**${String.format(Locale.US, "%.2f W", s.batteryPowerW)}**) | Temp: ${String.format(Locale.US, "%.1f°C", s.batteryTempC)}")
         appendLine("- **Health:** ${s.batteryChargeFullMah}/${s.batteryDesignMah} mAh (${String.format(Locale.US, "%.1f%%", s.batteryHealthPct)}) | Cycles: ${s.batteryCycles} | Charger: ${s.chargerType}")
-        appendLine("- **Session Analytics (${bat.sampleCount} samples):** SOT `${bat.sotMinutes} min` | Screen-Off `${bat.screenOffMinutes} min` | Deep Sleep `${String.format(Locale.US, "%.1f%%", bat.deepSleepPct)}`")
+        val uptimeMin = (s.uptimeMs / 60_000L).coerceAtLeast(0L)
+        val pluggedTag = if (s.chargingTruth.usbPresent || s.batteryStatus.equals("Charging", true)) {
+            " · plugged in (${s.chargerType})"
+        } else ""
+        appendLine("- **Session Analytics (${bat.sampleCount} samples):** SOT `${bat.sotMinutes} min` | Screen-Off `${bat.screenOffMinutes} min` | Deep Sleep `${String.format(Locale.US, "%.1f%%", bat.deepSleepPct)}` (boot uptime `${uptimeMin}m`$pluggedTag)")
         appendLine("- **Drain Rates:** Active `${String.format(Locale.US, "%.2f%%/hr", bat.activeDrainPctPerHr)}` (avg ${bat.avgActiveCurrentMa} mA) | Idle `${String.format(Locale.US, "%.2f%%/hr", bat.idleDrainPctPerHr)}` (avg ${bat.avgIdleCurrentMa} mA)")
         appendLine("- **Hottest Sensor:** `${s.hottestZoneName}` @ ${String.format(Locale.US, "%.1f°C", s.hottestTempC)}")
+        val ct = s.chargingTruth
+        if (ct.supported) {
+            val modeTxt = when (ct.mode) { 2 -> "Turbo"; 1 -> "Fast"; else -> "Stock" }
+            appendLine("- **Obsidian FastChargePro (`/sys/kernel/obsidian_chg`):** Mode=`$modeTxt` | Stage=`${ct.stage}` | Guard=`${ct.guardState}` | True-Charge=`${ct.trueChargeEnabled}` | Eff FCC=`${ct.effFccMa} mA` (${ct.fccVoter}) | ICL=`${ct.effIclMa} mA` | FV=`${ct.effFvMv} mV` | CP=`${ct.cpEnabled}` | Raw/UI SOC=`${ct.rawSoc}% / ${s.batteryPct}%`")
+        }
+        val wl = b.wakelockState
+        if (wl != null && wl.loaded) {
+            appendLine("- **Obsidian Wakelock Studio:** Backend=`${wl.backend.labelEn}` (${wl.blockerVersion.ifBlank { "N/A" }}) | Enabled=`${wl.blockerEnabled}` | StrictSafety=`${wl.strictSafety}` | Active Rules=`${wl.activeRulesCount}` | Total Blocked=`${wl.totalBlockedEvents}`")
+            if (wl.wakeupReason.supported) {
+                appendLine("- **Last Resume Reason:** `${wl.wakeupReason.lastResumeReason.ifBlank { "N/A" }}` | Last Sleep=`${String.format(Locale.US, "%.1fs", wl.wakeupReason.lastSleepDurationSec)}` (overhead `${String.format(Locale.US, "%.3fs", wl.wakeupReason.suspendOverheadSec)}`)")
+            }
+            val pc = wl.powerControls
+            appendLine("- **Kernel Power Controls:** LPM=`${pc.lpmDeepSleepEnabled}` | WQ Power-Efficient=`${pc.wqPowerEfficient}` | mem_sleep=`${pc.memSleepActive.ifBlank { "N/A" }}` | pm_async=`${pc.pmAsyncEnabled}` | freeze_timeout=`${pc.pmFreezeTimeoutMs}ms`")
+        } else if (s.wakelockBlockerSupported) {
+            appendLine("- **Obsidian Wakelock Blocker:** Enabled=`${s.wakelockBlockerEnabled}` | Active Rules=`${s.wakelockBlockedRulesCount}` | Total Blocked=`${s.wakelockTotalBlockedEvents}`")
+        }
+        b.dozeState?.takeIf { it.supported }?.let { dz ->
+            appendLine("- **Android Doze:** Deep=`${dz.deepState}` (en=`${dz.deepEnabled}`) | Light=`${dz.lightState}` (en=`${dz.lightEnabled}`) | User Whitelist=`${dz.whitelistedPackages.size}` apps")
+        }
         if (bat.wakelocks.isNotEmpty()) {
             appendLine("### Top Kernel Wakelocks")
-            for (w in bat.wakelocks.take(10)) {
-                appendLine("- `${w.name}`: ${w.totalTimeMs / 1000}s (${w.activeCount} wakes)")
+            for (w in bat.wakelocks.take(15)) {
+                val blkTag = if (w.blocked) " [BLOCKED x${w.blockedCount}]" else ""
+                appendLine("- `${w.name}`: total ${w.totalTimeMs / 1000}s | prevent-sleep ${w.preventSuspendTimeMs / 1000}s | ${w.activeCount} active / ${w.wakeupCount} wakes$blkTag")
             }
         }
         appendLine()
@@ -150,7 +180,9 @@ class ReportGenerator(
             appendLine()
             appendLine("## 5. Recent Tuning Audit Trail")
             for (a in b.recentAuditEntries.take(20)) {
-                appendLine("- `${a.path}`: `${a.oldValue}` -> `${a.newValue}` (${if (a.success) "OK" else "FAIL"})")
+                val oldOneLine = a.oldValue.replace(Regex("[\\r\\n]+"), " · ").trim()
+                val newOneLine = a.newValue.replace(Regex("[\\r\\n]+"), " · ").trim()
+                appendLine("- `${a.path}`: `$oldOneLine` -> `$newOneLine` (${if (a.success) "OK" else "FAIL"})")
             }
         }
         b.aiLiveState?.let { ai ->

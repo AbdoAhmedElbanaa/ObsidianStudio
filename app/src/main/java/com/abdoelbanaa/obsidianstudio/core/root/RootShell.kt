@@ -133,7 +133,7 @@ object RootShell {
                     candidate = factory()
                     if (candidate.isAlive && verifyUidZero(candidate)) {
                         val idRes = candidate.newJob()
-                            .add("id -Z 2>/dev/null; su -v 2>/dev/null || su -V 2>/dev/null || echo KazeSU/SU")
+                            .add("id -Z 2>/dev/null; /data/adb/ksud -V 2>/dev/null || /data/adb/ksu/bin/ksud -V 2>/dev/null || echo KazeSU/SU")
                             .to(mutableListOf(), mutableListOf())
                             .exec()
                         val seCtx = idRes.out.getOrNull(0).orEmpty().trim()

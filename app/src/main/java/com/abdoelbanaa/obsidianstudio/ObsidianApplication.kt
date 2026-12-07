@@ -100,7 +100,10 @@ class ObsidianApplication : Application() {
                     gpuBusyPct = snap.gpuBusyPct,
                     hottestTempC = snap.hottestTempC,
                     screenOn = screenOn,
-                    charging = snap.batteryStatus.equals("Charging", ignoreCase = true)
+                    charging = snap.batteryStatus.equals("Charging", ignoreCase = true) ||
+                        snap.batteryStatus.equals("Full", ignoreCase = true) ||
+                        snap.chargingTruth.usbPresent ||
+                        snap.chargingSuspended
                 )
             )
         }

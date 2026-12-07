@@ -41,14 +41,23 @@ object BatteryAnalyticsEngine {
 
             if (!curr.charging && !prev.charging) {
                 val drop = (prev.batteryPct - curr.batteryPct).coerceAtLeast(0)
+                val ma = curr.currentMa
+                // Only negative currentMa represents genuine battery discharge; positive spikes come
+                // from Full/Not-charging/Bypass/unplug transition artifacts and must not inflate drain avg.
+                val dischargeMa = if (ma < 0) abs(ma) else 0
                 if (curr.screenOn) {
                     activeDrainPct += drop
                     activeDischargeMs += dt
-                    activeCurrents.add(abs(curr.currentMa))
+                    if (dischargeMa in 1..4500) {
+                        activeCurrents.add(dischargeMa)
+                    }
                 } else {
                     idleDrainPct += drop
                     idleDischargeMs += dt
-                    idleCurrents.add(abs(curr.currentMa))
+                    // Ignore post-unplug/wake fuel-gauge glitches (>1500mA while battery didn't drop >=2%)
+                    if (dischargeMa in 1..1500 || (dischargeMa in 1501..3500 && drop >= 2)) {
+                        idleCurrents.add(dischargeMa)
+                    }
                 }
             }
         }
