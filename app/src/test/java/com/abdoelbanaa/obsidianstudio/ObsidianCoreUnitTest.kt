@@ -5,6 +5,7 @@ import com.abdoelbanaa.obsidianstudio.core.kernel.GovernorMetadata
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelParsers
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelPaths
 import com.abdoelbanaa.obsidianstudio.core.model.DisplayConfig
+import com.abdoelbanaa.obsidianstudio.core.model.FastChargeConfig
 import com.abdoelbanaa.obsidianstudio.core.model.KernelProfile
 import com.abdoelbanaa.obsidianstudio.core.model.SystemVibrationState
 import com.abdoelbanaa.obsidianstudio.core.model.TelemetrySample
@@ -271,5 +272,107 @@ class ObsidianCoreUnitTest {
         assertEquals("/proc/sys/vm/stat_interval", KernelPaths.VM_STAT_INTERVAL)
         assertEquals("/proc/sys/vm/dirty_writeback_centisecs", KernelPaths.VM_DIRTY_WRITEBACK)
         assertEquals("/sys/block/sda/queue/scheduler", KernelPaths.SDA_SCHEDULER)
+    }
+
+    @Test
+    fun fastChargePro_chargingTruthParserClampingAndConfigRoundtrip() {
+        // Unsupported kernel returns supported=false cleanly
+        assertFalse(KernelParsers.parseChargingTruthStatus(emptyList()).supported)
+        assertFalse(KernelParsers.parseChargingTruthStatus(listOf("unrelated=1")).supported)
+
+        // Full Max Turbo Stage 1 bulk 33W PPS parse
+        val turbo = KernelParsers.parseChargingTruthStatus(
+            listOf(
+                "mode=2",
+                "true_chg=1",
+                "usb_fc=1",
+                "custom_fcc_ma=0",
+                "soft_temp_c=48",
+                "crit_temp_c=49",
+                "usb_present=1",
+                "guard_state=OK",
+                "stage=STAGE1_BULK",
+                "board_max_fcc_ma=5900",
+                "eff_fcc_ma=5900",
+                "fcc_voter=BATT_PROFILE_VOTER",
+                "eff_icl_ma=3000",
+                "icl_voter=PD_VOTER",
+                "eff_fv_mv=4480",
+                "fv_voter=BATT_PROFILE_VOTER",
+                "cp_en=1",
+                "cp_voter=NONE",
+                "vbus_mv=9600",
+                "ibus_ma=2800",
+                "vbat_mv=4180",
+                "ibat_ma=-5400",
+                "raw_soc=62",
+                "msoc=62",
+                "cc_soc=61",
+                "iterm_ma=220",
+                "real_type=USB_PD",
+                "pd_verifed=0",
+                "ffc_active=1"
+            )
+        )
+        assertTrue(turbo.supported)
+        assertEquals(2, turbo.mode)
+        assertTrue(turbo.trueChargeEnabled)
+        assertTrue(turbo.usbFastCharge)
+        assertEquals(48, turbo.softTempC)
+        assertEquals(49, turbo.critTempC)
+        assertEquals("OK", turbo.guardState)
+        assertEquals("STAGE1_BULK", turbo.stage)
+        assertEquals(5900, turbo.effFccMa)
+        assertEquals("BATT_PROFILE_VOTER", turbo.fccVoter)
+        assertTrue(turbo.cpEnabled)
+        assertEquals(26.88f, turbo.inputPowerW, 0.05f)
+        assertEquals(62, turbo.rawSoc)
+        assertEquals(61, turbo.ccSoc)
+        assertEquals(220, turbo.itermMa)
+        assertEquals("USB_PD", turbo.realType)
+        assertFalse(turbo.pdVerified)
+        assertTrue(turbo.ffcActive)
+
+        // Stage 2 True-CV saturation & safety clamping on out-of-range inputs
+        val cv = KernelParsers.parseChargingTruthStatus(
+            listOf(
+                "mode=99",
+                "true_chg=1",
+                "soft_temp_c=60",
+                "crit_temp_c=80",
+                "guard_state=SOFT_THERM",
+                "stage=STAGE2_TRUE_CV",
+                "eff_fv_mv=4450",
+                "fv_voter=OBSIDIAN_TRUE_CV_VOTER",
+                "cp_en=0",
+                "iterm_ma=-220"
+            )
+        )
+        assertTrue(cv.supported)
+        assertEquals(2, cv.mode)
+        assertEquals(49, cv.softTempC)
+        assertEquals(50, cv.critTempC)
+        assertEquals("SOFT_THERM", cv.guardState)
+        assertEquals("STAGE2_TRUE_CV", cv.stage)
+        assertEquals(4450, cv.effFvMv)
+        assertFalse(cv.cpEnabled)
+        assertEquals(220, cv.itermMa)
+
+        // Verify sysfs path constants & JSON persistence roundtrip
+        assertEquals("/sys/kernel/obsidian_chg/fast_charge_mode", KernelPaths.OBSIDIAN_CHG_MODE)
+        assertEquals("/sys/kernel/obsidian_chg/true_charge_enabled", KernelPaths.OBSIDIAN_CHG_TRUE_CHARGE)
+        assertEquals("/sys/kernel/obsidian_chg/status", KernelPaths.OBSIDIAN_CHG_STATUS)
+
+        val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+        val cfg = FastChargeConfig(
+            mode = 2,
+            trueChargeEnabled = true,
+            usbFastCharge = true,
+            customFccMa = 3600,
+            critTempC = 49,
+            applyOnBoot = true,
+            hasCustomSaved = true
+        )
+        assertEquals(cfg, json.decodeFromString<FastChargeConfig>(json.encodeToString(cfg)))
     }
 }

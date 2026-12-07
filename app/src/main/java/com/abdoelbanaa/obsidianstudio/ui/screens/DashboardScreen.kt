@@ -141,6 +141,18 @@ fun DashboardScreen(
                             if (snap.adrenoIdlerSupported && snap.adrenoIdlerActive) {
                                 StatusPill("Adreno Idler", ObsidianPalette.Emerald)
                             }
+                            if (snap.chargingTruth.supported) {
+                                when (snap.chargingTruth.mode) {
+                                    2 -> StatusPill(t("شحن Turbo", "Turbo Chg"), ObsidianPalette.Coral)
+                                    1 -> StatusPill(t("شحن سريع", "Fast Chg"), ObsidianPalette.Amber)
+                                }
+                                if (snap.chargingTruth.usbPresent && snap.chargingTruth.trueChargeEnabled) {
+                                    StatusPill(
+                                        text = if (snap.chargingTruth.stage == "STAGE2_TRUE_CV") t("تشبّع 4.45V", "True CV") else "True-Chg",
+                                        color = ObsidianPalette.Cyan
+                                    )
+                                }
+                            }
                             StatusPill(
                                 text = t("سبات عميق ${"%.0f".format(snap.deepSleepPct)}%", "Deep Sleep ${"%.0f".format(snap.deepSleepPct)}%"),
                                 color = ObsidianPalette.Cyan

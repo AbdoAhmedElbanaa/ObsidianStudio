@@ -1,7 +1,9 @@
 package com.abdoelbanaa.obsidianstudio.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,8 +23,10 @@ fun BatteryLabScreen(vm: ObsidianViewModel) {
     val snap by vm.snapshot.collectAsState()
     val hist by vm.history.collectAsState()
     val settings by vm.settings.collectAsState()
+    val fcConfig by vm.fastChargeConfig.collectAsState()
     val summary by vm.batterySummary.collectAsState()
     val dbSamples by vm.historicalSamples.collectAsState()
+    val ct = snap.chargingTruth
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -82,10 +86,255 @@ fun BatteryLabScreen(vm: ObsidianViewModel) {
                     values = hist.powerWatts,
                     lineColor = ObsidianPalette.Emerald,
                     minY = -10f,
-                    maxY = 25f,
+                    maxY = 36f,
                     height = 90.dp,
                     unitSuffix = "W"
                 )
+            }
+        }
+
+        // 1B. OBSIDIAN FAST-CHARGE & TRUE-CHARGE STUDIO (ALL CHARGERS + ANTI-PHANTOM)
+        item {
+            val activeMode = if (ct.supported) ct.mode else fcConfig.mode
+            val activeTrueChg = if (ct.supported) ct.trueChargeEnabled else fcConfig.trueChargeEnabled
+            val activeUsbFc = if (ct.supported) ct.usbFastCharge else fcConfig.usbFastCharge
+            val activeCritC = if (ct.supported) ct.critTempC else fcConfig.critTempC
+            val activeSoftC = if (ct.supported) ct.softTempC else (fcConfig.critTempC - 1)
+            val activeCustomFcc = if (ct.supported) ct.customFccMa else fcConfig.customFccMa
+            val accentColor = when (activeMode) {
+                2 -> ObsidianPalette.Coral
+                1 -> ObsidianPalette.Amber
+                else -> ObsidianPalette.Cyan
+            }
+            val guardColor = when (ct.guardState) {
+                "CRIT_STOP", "COLD_STOP" -> ObsidianPalette.Coral
+                "SOFT_THERM", "BYPASS" -> ObsidianPalette.Amber
+                else -> ObsidianPalette.Emerald
+            }
+            val guardLabel = when (ct.guardState) {
+                "SOFT_THERM" -> t("تهدئة حرارية ${activeSoftC}°C", "Soft Therm ${activeSoftC}°C")
+                "CRIT_STOP" -> t("إيقاف طوارئ ${activeCritC}°C", "Crit Stop ${activeCritC}°C")
+                "COLD_STOP" -> t("إيقاف برودة ≤0°C", "Cold Stop ≤0°C")
+                "BYPASS" -> t("Bypass نشط", "Bypass Active")
+                else -> t("آمن (${activeSoftC}/${activeCritC}°C)", "Safe (${activeSoftC}/${activeCritC}°C)")
+            }
+            val stageLabel = when (ct.stage) {
+                "STAGE1_BULK" -> t("مرحلة 1: شحن سريع مباشر", "Stage 1: Bulk Fast Charge")
+                "STAGE2_TRUE_CV" -> t("مرحلة 2: تشبّع حقيقي 4.45V", "Stage 2: True CV 4.45V")
+                else -> t("خامل (غير متصل)", "Idle (Unplugged)")
+            }
+
+            ObsidianCard {
+                SectionHeader(
+                    title = t("استوديو الشحن السريع والحقيقي", "Fast & True Charging Studio"),
+                    subtitle = t(
+                        "دعم كامل لجميع الشواحن (أصلي + بديل/PD/QC/DCP/FLOAT) وإلغاء الشحن الوهمي",
+                        "Universal charger unlock (OEM + 3rd-party PD/QC/DCP/FLOAT) & anti-phantom logic"
+                    ),
+                    icon = ObsidianIcons.Bolt,
+                    accent = accentColor,
+                    trailing = {
+                        StatusPill(
+                            text = if (ct.supported) guardLabel else t("حدّث الكيرنل", "Update Kernel"),
+                            color = if (ct.supported) guardColor else ObsidianPalette.Coral
+                        )
+                    }
+                )
+                Spacer(Modifier.height(10.dp))
+
+                if (!ct.supported) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = ObsidianPalette.Amber.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, ObsidianPalette.Amber.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = t(
+                                "واجهة /sys/kernel/obsidian_chg غير موجودة في الكيرنل الحالي. فلّش أحدث إصدار من Obsidian Kernel لتفعيل التحكم الكامل.",
+                                "/sys/kernel/obsidian_chg not detected. Flash the latest Obsidian Kernel to enable full hardware control."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ObsidianPalette.Amber,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                // 3-Mode Fast Charge Selector
+                val lblStock = t("متوازن Stock", "Stock")
+                val lblFast = t("شحن سريع", "Fast")
+                val lblTurbo = t("أقصى سرعة Turbo", "Max Turbo")
+                ChipSelectorRow(
+                    title = t("وضع قوة الشحن في الكيرنل", "Kernel Fast-Charge Mode"),
+                    options = listOf("0", "1", "2"),
+                    selected = activeMode.toString(),
+                    labelTransform = { code ->
+                        when (code) {
+                            "1" -> lblFast
+                            "2" -> lblTurbo
+                            else -> lblStock
+                        }
+                    },
+                    onSelect = { code -> code.toIntOrNull()?.let { vm.setFastChargeMode(it) } }
+                )
+
+                val modeHint = when (activeMode) {
+                    2 -> t(
+                        "Max Turbo: أقصى تيار عتادي (${if (ct.boardMaxFccMa > 0) "${ct.boardMaxFccMa} mA" else "MAX"}) · فتح Thermal/PD/QC/Step-Chg/Six-Pin/FLOAT/كابلات بديلة · الحماية الحرجة فقط (${activeSoftC}°C خفض / ${activeCritC}°C إيقاف + AICL + OVP).",
+                        "Max Turbo: Full board FCC (${if (ct.boardMaxFccMa > 0) "${ct.boardMaxFccMa} mA" else "MAX"}) · Bypasses Thermal/PD/QC/Step/Six-Pin/FLOAT caps · Critical guards only (${activeSoftC}°C soft / ${activeCritC}°C stop + AICL + OVP)."
+                    )
+                    1 -> t(
+                        "Fast Charge: فتح اختناق Thermal Daemon وشواحن PD/PPS وQC2/3/22W وDCP/FLOAT الأصلية والبديلة مع إبقاء تدرّج الامتلاء الآمن.",
+                        "Fast Charge: Unlocks Thermal Daemon, 3rd-party PD/PPS, QC2/3/22W & DCP/FLOAT chargers while keeping gentle upper step-down."
+                    )
+                    else -> t(
+                        "متوازن Stock: سلوك المصنع القياسي مع بقاء حماية الشحن الحقيقي (True-Charge) إذا كانت مفعّلة.",
+                        "Stock: Default OEM limits (True-Charge saturation stays active if toggled ON below)."
+                    )
+                }
+                Text(
+                    text = modeHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (activeMode == 2) ObsidianPalette.Coral else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+
+                ToggleSettingRow(
+                    title = t("شحن حقيقي 100% (إلغاء الشحن الوهمي)", "True-Charge 100% (Anti-Phantom)"),
+                    subtitle = t(
+                        "تشبّع فعلي عند 4.45V حتى ${ct.itermMa} mA · تعطيل TCSS وقفز 95% الوهمي وعقوبة 4.40V · تتبّع 5s/15s",
+                        "Real 4.45V CV saturation to ${ct.itermMa} mA · Disables TCSS, fake 95% jump & 4.40V aging cap · 5s/15s tracking"
+                    ),
+                    checked = activeTrueChg,
+                    onCheckedChange = { vm.setTrueChargeEnabled(it) }
+                )
+
+                ToggleSettingRow(
+                    title = t("تسريع شحن USB / الكمبيوتر (SDP Boost)", "USB / PC Fast Charge (SDP Boost)"),
+                    subtitle = t(
+                        "يرفع منفذ الكمبيوتر من 500 mA إلى ${if (activeMode == 2) "1500" else "1000"} mA بحماية AICL العتادية",
+                        "Boosts PC USB from 500 mA to ${if (activeMode == 2) "1500" else "1000"} mA with hardware AICL guard"
+                    ),
+                    checked = activeUsbFc,
+                    onCheckedChange = { vm.setUsbFastCharge(it) }
+                )
+
+                SliderSettingRow(
+                    title = t("حد الأمان الحراري الحرج (إيقاف الطوارئ)", "Critical Thermal Cutoff (Hard Guard)"),
+                    value = activeCritC.toFloat(),
+                    valueRange = 44f..50f,
+                    valueLabel = "${activeSoftC}°C / ${activeCritC}°C",
+                    onValueChangeFinished = { v -> vm.setFastChargeCritTempC(v.roundToInt()) }
+                )
+
+                val fccOptions = buildList {
+                    add("0")
+                    add("2000")
+                    add("3000")
+                    if (ct.boardMaxFccMa <= 0 || ct.boardMaxFccMa >= 3600) add("3600")
+                    if (ct.boardMaxFccMa <= 0 || ct.boardMaxFccMa >= 4500) add("4500")
+                    if (ct.boardMaxFccMa <= 0 || ct.boardMaxFccMa >= 5500) add("5900")
+                }
+                val lblAuto = t("تلقائي", "Auto")
+                ChipSelectorRow(
+                    title = "${t("سقف تيار مخصص (FCC)", "Custom FCC Ceiling")}: ${
+                        if (activeCustomFcc == 0) t("تلقائي (أقصى عتاد)", "Auto (Board Max)") else "$activeCustomFcc mA"
+                    }",
+                    options = fccOptions,
+                    selected = activeCustomFcc.toString(),
+                    labelTransform = { if (it == "0") lblAuto else "$it mA" },
+                    onSelect = { v -> v.toIntOrNull()?.let { vm.setCustomFccMa(it) } }
+                )
+
+                ToggleSettingRow(
+                    title = t("تطبيق إعدادات الشحن عند الإقلاع", "Apply Fast-Charge on Boot"),
+                    subtitle = t("يعيد تفعيل الوضع المحدد وحد الأمان تلقائياً بعد إعادة التشغيل", "Restores mode, True-Charge & thermal guard after reboot"),
+                    checked = fcConfig.applyOnBoot,
+                    onCheckedChange = { vm.setFastChargeApplyOnBoot(it) }
+                )
+
+                // LIVE CHARGING TRUTH TELEMETRY MONITOR
+                if (ct.supported) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.28f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = t("لوحة حقيقة الشحن الحية", "Live Charging Truth Monitor"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accentColor
+                                )
+                                StatusPill(
+                                    text = stageLabel,
+                                    color = if (ct.stage == "STAGE2_TRUE_CV") ObsidianPalette.Cyan else accentColor
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                MiniKpiBox(
+                                    label = t("قدرة المدخل USB", "Input W"),
+                                    value = String.format(Locale.US, "%.1f W", ct.inputPowerW),
+                                    subValue = "${ct.vbusMv}mV · ${ct.ibusMa}mA",
+                                    accent = ObsidianPalette.Cyan,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MiniKpiBox(
+                                    label = t("مضخة 2:1 CP", "SMB1398 CP"),
+                                    value = if (ct.cpEnabled) t("نشطة", "ON") else t("متوقفة", "OFF"),
+                                    subValue = "${ct.realType}${if (ct.ffcActive) " · FFC" else ""}",
+                                    accent = if (ct.cpEnabled) ObsidianPalette.Emerald else ObsidianPalette.Amber,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MiniKpiBox(
+                                    label = t("النسبة الخام", "Raw vs UI"),
+                                    value = if (ct.rawSoc >= 0) "${ct.rawSoc}% / ${snap.batteryPct}%" else "${snap.batteryPct}%",
+                                    subValue = if (ct.ccSoc >= 0) "CC ${ct.ccSoc}% · It ${ct.itermMa}mA" else "It ${ct.itermMa}mA",
+                                    accent = ObsidianPalette.Amethyst,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                MiniKpiBox(
+                                    label = "FCC ${t("الفعلي", "Eff")}",
+                                    value = "${ct.effFccMa} mA",
+                                    subValue = ct.fccVoter.removeSuffix("_VOTER"),
+                                    accent = ObsidianPalette.Emerald,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MiniKpiBox(
+                                    label = "ICL ${t("الفعلي", "Eff")}",
+                                    value = "${ct.effIclMa} mA",
+                                    subValue = ct.iclVoter.removeSuffix("_VOTER"),
+                                    accent = ObsidianPalette.Amber,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MiniKpiBox(
+                                    label = "FV ${t("الفعلي", "Eff")}",
+                                    value = "${ct.effFvMv} mV",
+                                    subValue = ct.fvVoter.removeSuffix("_VOTER"),
+                                    accent = ObsidianPalette.Cyan,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 

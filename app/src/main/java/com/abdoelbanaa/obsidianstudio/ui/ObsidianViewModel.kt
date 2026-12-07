@@ -45,6 +45,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     val aiConfig: StateFlow<AiConfig> = prefs.aiConfig
     val displayConfig: StateFlow<DisplayConfig> = prefs.displayConfig
     val vibrationConfig: StateFlow<VibrationConfig> = prefs.vibrationConfig
+    val fastChargeConfig: StateFlow<FastChargeConfig> = prefs.fastChargeConfig
     val customVibrationPresets: StateFlow<List<VibrationPreset>> = prefs.customVibrationPresets
     val aiLiveState: StateFlow<AiInferenceResult> = app.aiRuntime.liveState
     val aiDecisions: StateFlow<List<AiDecisionEvent>> = app.aiRuntime.decisions
@@ -913,12 +914,100 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     fun setMaxChargeCurrent(ma: Int) = viewModelScope.launch {
         val ok = repo.setMaxChargeCurrentMa(ma)
         if (ok) {
-            app.updateSnapshotOptimistic { it.copy(maxChargeCurrentMa = ma) }
+            app.updateSnapshotOptimistic {
+                it.copy(
+                    maxChargeCurrentMa = ma,
+                    chargingTruth = it.chargingTruth.copy(customFccMa = if (ma >= 1000 || ma == 0) ma else it.chargingTruth.customFccMa)
+                )
+            }
             launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
-            notify("Max charge current: ${ma}mA")
+            notify(if (ma == 0) "Max charge current: Auto" else "Max charge current: ${ma}mA")
         } else {
             notify("Charge current limit failed or unsupported")
         }
+    }
+
+    fun setFastChargeMode(mode: Int) = viewModelScope.launch {
+        val clamped = mode.coerceIn(0, 2)
+        val ok = repo.setFastChargeMode(clamped)
+        if (ok) {
+            prefs.updateFastChargeConfig { it.copy(mode = clamped, hasCustomSaved = true) }
+            app.updateSnapshotOptimistic {
+                it.copy(chargingTruth = it.chargingTruth.copy(mode = clamped))
+            }
+            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
+            val msg = when (clamped) {
+                2 -> "Max Turbo Fast Charge ON (Critical guards active)"
+                1 -> "Fast Charge ON (All chargers unlocked)"
+                else -> "Stock Charging Mode restored"
+            }
+            notify(msg)
+        } else {
+            notify("Obsidian Fast-Charge kernel interface not found (flash updated kernel)")
+        }
+    }
+
+    fun setTrueChargeEnabled(enabled: Boolean) = viewModelScope.launch {
+        val ok = repo.setTrueChargeEnabled(enabled)
+        if (ok) {
+            prefs.updateFastChargeConfig { it.copy(trueChargeEnabled = enabled, hasCustomSaved = true) }
+            app.updateSnapshotOptimistic {
+                it.copy(chargingTruth = it.chargingTruth.copy(trueChargeEnabled = enabled))
+            }
+            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
+            notify(if (enabled) "True-Charge 100% ON (Real CV saturation)" else "True-Charge OFF (Stock FFC cutoff)")
+        } else {
+            notify("True-Charge toggle failed (check kernel / root)")
+        }
+    }
+
+    fun setUsbFastCharge(enabled: Boolean) = viewModelScope.launch {
+        val ok = repo.setUsbFastCharge(enabled)
+        if (ok) {
+            prefs.updateFastChargeConfig { it.copy(usbFastCharge = enabled, hasCustomSaved = true) }
+            app.updateSnapshotOptimistic {
+                it.copy(chargingTruth = it.chargingTruth.copy(usbFastCharge = enabled))
+            }
+            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
+            notify(if (enabled) "USB/PC Fast Charge ON (AICL guarded)" else "USB/PC Fast Charge OFF (500mA)")
+        } else {
+            notify("USB Fast Charge toggle failed (check kernel / root)")
+        }
+    }
+
+    fun setCustomFccMa(ma: Int) = viewModelScope.launch {
+        val target = if (ma <= 0) 0 else ma.coerceIn(1000, 6000)
+        val ok = repo.setCustomFccMa(target)
+        if (ok) {
+            prefs.updateFastChargeConfig { it.copy(customFccMa = target, hasCustomSaved = true) }
+            app.updateSnapshotOptimistic {
+                it.copy(chargingTruth = it.chargingTruth.copy(customFccMa = target))
+            }
+            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
+            notify(if (target == 0) "FCC Ceiling: Auto (Board Max)" else "FCC Ceiling: ${target} mA")
+        } else {
+            notify("Custom FCC update failed")
+        }
+    }
+
+    fun setFastChargeCritTempC(tempC: Int) = viewModelScope.launch {
+        val clamped = tempC.coerceIn(44, 50)
+        val ok = repo.setFastChargeCritTempC(clamped)
+        if (ok) {
+            prefs.updateFastChargeConfig { it.copy(critTempC = clamped, hasCustomSaved = true) }
+            app.updateSnapshotOptimistic {
+                it.copy(chargingTruth = it.chargingTruth.copy(critTempC = clamped, softTempC = clamped - 1))
+            }
+            launch(Dispatchers.IO) { app.sampleTelemetryShared(minAgeMs = 0L) }
+            notify("Critical Temp Guard: ${clamped - 1}°C soft / ${clamped}°C stop")
+        } else {
+            notify("Critical temp update failed")
+        }
+    }
+
+    fun setFastChargeApplyOnBoot(enabled: Boolean) {
+        prefs.updateFastChargeConfig { it.copy(applyOnBoot = enabled, hasCustomSaved = true) }
+        notify(if (enabled) "Fast Charge Apply-on-Boot ON" else "Fast Charge Apply-on-Boot OFF")
     }
 
     fun triggerGamingBoost() = viewModelScope.launch {
