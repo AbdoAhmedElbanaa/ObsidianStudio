@@ -36,7 +36,7 @@ fun AiSettingsScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text(t("إعدادات محرك Obsidian AI", "Obsidian AI Settings"), fontWeight = FontWeight.Bold) },
+            title = { Text(t("إعدادات محرك Obsidian AI v2.0", "Obsidian AI v2.0 Settings"), fontWeight = FontWeight.Bold) },
             navigationIcon = { TextButton(onClick = onBack) { Text(t("رجوع", "Back")) } },
             actions = {
                 TextButton(onClick = { vm.syncAiToKernelNow() }) {
@@ -54,15 +54,15 @@ fun AiSettingsScreen(
             item {
                 ObsidianCard {
                     SectionHeader(
-                        title = t("وضع التشغيل والتنبيهات", "Operating Mode & Notifications"),
-                        subtitle = t("تحكم كامل بين الاقتراح التفاعلي والتفعيل التلقائي الصامت بدون تنبيه", "Switch seamlessly between interactive prompts and silent autonomous mode"),
+                        title = t("وضع التشغيل والتنبيهات والاستعادة", "Operating Mode, Alerts & Auto-Restore"),
+                        subtitle = t("تحكم كامل بين الاقتراح التفاعلي والتفعيل التلقائي الصامت مع استعادة دقيقة لكل الأنظمة", "Switch seamlessly between interactive prompts and silent autonomous orchestration across all subsystems"),
                         icon = ObsidianIcons.AiBrain,
                         accent = ObsidianPalette.Amethyst
                     )
                     Spacer(Modifier.height(6.dp))
                     ToggleSettingRow(
                         title = t("تشغيل محرك Obsidian AI اللحظي", "Enable Real-Time Obsidian AI Engine"),
-                        subtitle = t("يعمل بالخلفية مع توقف تام عند إطفاء الشاشة (0% استهلاك في السبات)", "Runs in foreground service; auto-sleeps on screen off"),
+                        subtitle = t("يعمل بالخلفية مع توقف تام عند إطفاء الشاشة (0% استهلاك في السبات)", "Runs in foreground service; zero drain on screen off"),
                         checked = cfg.enabled,
                         onCheckedChange = { on -> vm.updateAiConfig { it.copy(enabled = on) } }
                     )
@@ -77,14 +77,14 @@ fun AiSettingsScreen(
                         onSelect = { code -> vm.updateAiConfig { it.copy(operatingMode = AiOperatingMode.fromCode(code)) } }
                     )
                     ToggleSettingRow(
-                        title = t("استعادة البروفايل اليومي تلقائياً بعد الانتهاء", "Auto-Restore Daily Profile on Exit"),
-                        subtitle = t("يعود للوضع الطبيعي فور خروجك من اللعبة أو المهمة الثقيلة لتوفير البطارية", "Restores previous profile automatically when game/heavy task ends"),
+                        title = t("استعادة جميع الأنظمة تلقائياً بعد الانتهاء", "Auto-Restore All Subsystems on Exit"),
+                        subtitle = t("يعيد البروفايل، الشحن السريع، Adreno Idler، WakelockPro، الاهتزاز والشاشة لإعداداتك المحفوظة", "Restores Profile, FastChargePro, Adreno Idler, WakelockPro, Haptics & Display cleanly on exit"),
                         checked = cfg.autoRestoreOnExit,
                         onCheckedChange = { on -> vm.updateAiConfig { it.copy(autoRestoreOnExit = on) } }
                     )
                     ToggleSettingRow(
-                        title = t("إشعار صامت مصغّر عند التبديل التلقائي", "Quiet Status Banner in Auto Mode"),
-                        subtitle = t("أوقفه لجعل الوضع التلقائي صامتاً 100% بدون أي إشعارات", "Disable for 100% zero-notification silent auto mode"),
+                        title = t("تنبيه هادئ داخل التطبيق والإشعارات عند التبديل التلقائي", "Quiet Live Toast & Banner on Auto-Switch"),
+                        subtitle = t("أوقفه لجعل الوضع التلقائي صامتاً 100% بدون أي تنبيهات", "Disable for 100% silent zero-notification auto switching"),
                         checked = cfg.showQuietToastInAuto,
                         onCheckedChange = { on -> vm.updateAiConfig { it.copy(showQuietToastInAuto = on) } }
                     )
@@ -152,12 +152,12 @@ fun AiSettingsScreen(
                 }
             }
 
-            // 3. GAMING ENHANCEMENT PACK
+            // 3. GAMING ENHANCEMENT PACK (CPU + GPU + FastChargePro/Bypass + AW8624 Haptics + Thermal)
             item {
                 ObsidianCard {
                     SectionHeader(
-                        title = t("حزمة تحسينات الألعاب (Gaming Pack)", "Gaming Optimization Pack"),
-                        subtitle = t("ما الذي يطبقه محرك AI فور اكتشاف أو قبول وضع الألعاب", "Actions executed automatically when Gaming Mode triggers"),
+                        title = t("حزمة تحسينات الألعاب الشاملة (Gaming Pack)", "Unified Gaming Optimization Pack"),
+                        subtitle = t("تنسّق CPU وGPU وFastChargePro/Bypass والاهتزاز AW8624 والحرارة معاً", "Coordinates CPU, GPU, FastChargePro/Bypass, AW8624 4D Haptics & Xiaomi Thermal"),
                         icon = ObsidianIcons.Rocket,
                         accent = ObsidianPalette.Coral
                     )
@@ -175,20 +175,32 @@ fun AiSettingsScreen(
                         onCheckedChange = { on -> vm.updateAiConfig { it.copy(gamingInstantBoost = on) } }
                     )
                     ToggleSettingRow(
-                        title = t("منع سبات GPU أثناء اللعب (force_no_nap)", "Lock GPU No-Nap for Zero Frame Drops"),
-                        subtitle = "kgsl-3d0/force_no_nap = 1",
+                        title = t("منع سبات GPU وإيقاف Adreno Idler مؤقتاً", "Lock GPU No-Nap & Pause Adreno Idler"),
+                        subtitle = t("يعيد Adreno Idler لإعدادك المحفوظ تلقائياً عند الخروج", "Restores your exact saved Adreno Idler setting on exit"),
                         checked = cfg.gamingGpuNoNap,
                         onCheckedChange = { on -> vm.updateAiConfig { it.copy(gamingGpuNoNap = on) } }
                     )
                     ToggleSettingRow(
                         title = t("تجاوز الشحن تلقائياً عند اللعب على الشاحن (Bypass)", "Auto Bypass Charging While Plugged-In Gaming"),
-                        subtitle = t("يمنع سخونة البطارية أثناء اللعب ويستأنف الشحن تلقائياً عند الخروج", "Keeps battery cool during plugged-in play and resumes on exit"),
+                        subtitle = t("متناسق مع Charge Guard — يستأنف الشحن تلقائياً عند الخروج", "Coordinated with Charge Guard — cleanly resumes on exit"),
                         checked = cfg.gamingAutoBypassCharge,
                         onCheckedChange = { on -> vm.updateAiConfig { it.copy(gamingAutoBypassCharge = on) } }
                     )
                     ToggleSettingRow(
+                        title = t("تهدئة FastChargePro أثناء اللعب (إذا كان Bypass معطّلاً)", "Step-Down FastChargePro to Stock While Gaming"),
+                        subtitle = t("يخفض الشحن من Turbo إلى Stock لتقليل الحرارة أثناء اللعب بالشاحن", "Steps Turbo down to cool Stock charging when playing plugged-in without bypass"),
+                        checked = cfg.gamingStepDownFastCharge,
+                        onCheckedChange = { on -> vm.updateAiConfig { it.copy(gamingStepDownFastCharge = on) } }
+                    )
+                    ToggleSettingRow(
+                        title = t("تعزيز اهتزاز الألعاب 4D (AW8624 Gaming Punch)", "Boost AW8624 Linear Haptics (Gaming Punch)"),
+                        subtitle = t("يفعّل قوة AW8624 للألعاب ويعيد إعدادك المحفوظ تلقائياً عند الخروج", "Boosts AW8624 motor during games & restores your saved haptics on exit"),
+                        checked = cfg.gamingHapticsBoost,
+                        onCheckedChange = { on -> vm.updateAiConfig { it.copy(gamingHapticsBoost = on) } }
+                    )
+                    ToggleSettingRow(
                         title = t("تفعيل بروفايل حرارة الألعاب Xiaomi (sconfig=9)", "Apply Xiaomi Gaming Thermal (sconfig=9)"),
-                        subtitle = "thermal_message/sconfig = 9",
+                        subtitle = "thermal_message/sconfig = 9 → 0",
                         checked = cfg.gamingThermalSconfig,
                         onCheckedChange = { on -> vm.updateAiConfig { it.copy(gamingThermalSconfig = on) } }
                     )
@@ -201,14 +213,14 @@ fun AiSettingsScreen(
                 }
             }
 
-            // 4. HEAVY COMPUTE, PREDICTIVE THERMAL & BATTERY GUARDS
+            // 4. HEAVY COMPUTE / DEV & MEDIA VIDEO PACKS
             item {
                 ObsidianCard {
                     SectionHeader(
-                        title = t("المهام الثقيلة + الحماية الحرارية التنبؤية + البطارية", "Heavy Compute, Thermal & Battery Guards"),
-                        subtitle = t("تدخل استباقي للبرمجة والـ Build ومنع السخونة واستنزاف البطارية", "Proactive optimization for coding/builds, thermal slope protection & low battery"),
-                        icon = ObsidianIcons.Thermal,
-                        accent = ObsidianPalette.Amber
+                        title = t("حزمة البرمجة والمهام الثقيلة + حزمة الفيديو والوسائط", "Heavy Compute / Dev & Media Video Packs"),
+                        subtitle = t("تخصيص ذكي لتطبيقات Termux/المونتاج/البناء وتطبيقات YouTube/البث", "Smart packs for Termux/editing/compilers and YouTube/streaming video playback"),
+                        icon = ObsidianIcons.Cpu,
+                        accent = ObsidianPalette.Cyan
                     )
                     ChipSelectorRow(
                         title = t("بروفايل البرمجة والمهام الثقيلة", "Heavy Compute / Dev Profile"),
@@ -217,21 +229,63 @@ fun AiSettingsScreen(
                         labelTransform = { id -> profiles.firstOrNull { it.id == id }?.let { if (isAr) it.nameAr else it.nameEn } ?: id },
                         onSelect = { id -> vm.updateAiConfig { it.copy(computeProfileId = id) } }
                     )
-                    ToggleSettingRow(t("ضغط ZRAM تلقائياً عند المهام الثقيلة", "Auto Compact ZRAM on Heavy Compute"), "", cfg.computeZramCompact, { on ->
-                        vm.updateAiConfig { it.copy(computeZramCompact = on) }
-                    })
                     ToggleSettingRow(
-                        t("تفعيل MGLRU أثناء البناء (اختياري)", "Enable MGLRU During Builds (Optional)"),
-                        t("معطّل افتراضياً في BatteryPro لتفادي تقطيع استرداد الذاكرة", "Off by default in BatteryPro for stall-free reclaim"),
-                        cfg.computeEnsureMglru,
-                        { on -> vm.updateAiConfig { it.copy(computeEnsureMglru = on) } }
+                        title = t("ضغط ZRAM تلقائياً عند المهام الثقيلة", "Auto Compact ZRAM on Heavy Compute"),
+                        subtitle = "zram0/compact = 1",
+                        checked = cfg.computeZramCompact,
+                        onCheckedChange = { on -> vm.updateAiConfig { it.copy(computeZramCompact = on) } }
+                    )
+                    ToggleSettingRow(
+                        title = t("تهدئة FastChargePro أثناء البناء والمونتاج", "Cool FastChargePro Step-Down During Builds"),
+                        subtitle = t("يمنع تراكم حرارة الشحن Turbo مع حمل المعالج المرتفع", "Prevents Turbo charge heat stacking on top of high CPU load"),
+                        checked = cfg.computeStepDownFastCharge,
+                        onCheckedChange = { on -> vm.updateAiConfig { it.copy(computeStepDownFastCharge = on) } }
+                    )
+                    ToggleSettingRow(
+                        title = t("تفعيل MGLRU أثناء البناء (اختياري)", "Enable MGLRU During Builds (Optional)"),
+                        subtitle = t("معطّل افتراضياً في BatteryPro ويُغلق تلقائياً عند الخروج", "Off by default in BatteryPro; auto-restored OFF on exit"),
+                        checked = cfg.computeEnsureMglru,
+                        onCheckedChange = { on -> vm.updateAiConfig { it.copy(computeEnsureMglru = on) } }
                     )
 
-                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
                     ToggleSettingRow(
+                        title = t("تفعيل حزمة الفيديو والوسائط الذكية (Media Pack)", "Enable Smart Media & Video Pack"),
+                        subtitle = t("تضمن تشغيل Adreno Idler وسلاسة الفيديو بأقل استهلاك طاقة", "Keeps Adreno Idler active for ultra-efficient smooth video streaming"),
+                        checked = cfg.mediaPackEnabled,
+                        onCheckedChange = { on -> vm.updateAiConfig { it.copy(mediaPackEnabled = on) } }
+                    )
+                    if (cfg.mediaPackEnabled) {
+                        ChipSelectorRow(
+                            title = t("بروفايل الفيديو والوسائط", "Media & Video Profile"),
+                            options = profiles.map { it.id },
+                            selected = cfg.mediaProfileId,
+                            labelTransform = { id -> profiles.firstOrNull { it.id == id }?.let { if (isAr) it.nameAr else it.nameEn } ?: id },
+                            onSelect = { id -> vm.updateAiConfig { it.copy(mediaProfileId = id) } }
+                        )
+                        ToggleSettingRow(
+                            title = t("تفعيل مانع الوميض (DC Dimming) أثناء الفيديو", "Enable Anti-Flicker DC Dimming for Media"),
+                            subtitle = t("مريح للعين أثناء المشاهدة ويُستعاد تلقائياً عند الخروج", "Eye-friendly DC dimming during video; cleanly restored on exit"),
+                            checked = cfg.mediaDcDimming,
+                            onCheckedChange = { on -> vm.updateAiConfig { it.copy(mediaDcDimming = on) } }
+                        )
+                    }
+                }
+            }
+
+            // 5. PREDICTIVE THERMAL GUARD, FASTCHARGEPRO, LOW BATTERY & WAKELOCKPRO SYNC
+            item {
+                ObsidianCard {
+                    SectionHeader(
+                        title = t("الحماية الحرارية + FastChargePro + WakelockPro", "Thermal Guard, FastChargePro & WakelockPro Sync"),
+                        subtitle = t("تدخل استباقي موحّد يمنع السخونة ويحمي البطارية أثناء الانخفاض والنوم", "Unified thermal/charge protection & safe WakelockPro power orchestration"),
+                        icon = ObsidianIcons.Thermal,
+                        accent = ObsidianPalette.Amber
+                    )
+                    ToggleSettingRow(
                         title = t("تفعيل الحماية الحرارية التنبؤية (Thermal Guard)", "Enable Predictive Thermal Guard"),
-                        subtitle = t("يتدخل قبل وصول الجهاز للخنق الحراري العنيف", "Steps down proactively before hard thermal throttling hits"),
+                        subtitle = t("يتدخل تلقائياً عند ارتفاع الحرارة أو تحذير obsidian_chg الحراري", "Intervenes automatically on high temp, steep slope, or obsidian_chg SOFT_THERM/CRIT_STOP"),
                         checked = cfg.thermalGuardEnabled,
                         onCheckedChange = { on -> vm.updateAiConfig { it.copy(thermalGuardEnabled = on) } }
                     )
@@ -249,11 +303,20 @@ fun AiSettingsScreen(
                         valueLabel = String.format(Locale.US, "+%.1f°/m", cfg.thermalSlopeTriggerCPerMin),
                         onValueChangeFinished = { v -> vm.updateAiConfig { it.copy(thermalSlopeTriggerCPerMin = v) } }
                     )
-                    ToggleSettingRow(t("إيقاف الشحن مؤقتاً عند السخونة", "Pause Charging on Overheat"), "", cfg.thermalPauseCharging, { on ->
-                        vm.updateAiConfig { it.copy(thermalPauseCharging = on) }
-                    })
+                    ToggleSettingRow(
+                        title = t("تخفيض FastChargePro إلى Stock عند السخونة", "Step-Down FastChargePro to Stock on Overheat"),
+                        subtitle = t("يعود تلقائياً لوضع الشحن السريع المحفوظ بعد التبريد", "Automatically restores your saved FastChargePro mode once cool"),
+                        checked = cfg.thermalStepDownFastCharge,
+                        onCheckedChange = { on -> vm.updateAiConfig { it.copy(thermalStepDownFastCharge = on) } }
+                    )
+                    ToggleSettingRow(
+                        title = t("إيقاف الشحن مؤقتاً (Bypass) عند السخونة العالية", "Pause Charging (Bypass) on Overheat"),
+                        subtitle = t("يستأنف الشحن تلقائياً بمجرد انخفاض الحرارة", "Automatically resumes charging once temperature drops"),
+                        checked = cfg.thermalPauseCharging,
+                        onCheckedChange = { on -> vm.updateAiConfig { it.copy(thermalPauseCharging = on) } }
+                    )
 
-                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
                     ToggleSettingRow(
                         title = t("التبديل التلقائي لتوفير البطارية عند الانخفاض", "Low Battery Auto-Saver Guard"),
@@ -268,21 +331,45 @@ fun AiSettingsScreen(
                         valueLabel = "${cfg.lowBatteryThresholdPct}%",
                         onValueChangeFinished = { v -> vm.updateAiConfig { it.copy(lowBatteryThresholdPct = v.roundToInt()) } }
                     )
+                    ToggleSettingRow(
+                        title = t("تفعيل WakelockPro الآمن + LPM C3/C4 عند انخفاض البطارية", "Engage WakelockPro Safe + LPM C3/C4 on Low Battery"),
+                        subtitle = t("يحجب مصادر الاستنزاف بأمان (strict_safety=1) دون تأخير الإشعارات", "Enables strict_safety=1 wakelock blocker, power-efficient WQ & LPM deep sleep"),
+                        checked = cfg.lowBatteryWakelockBoost,
+                        onCheckedChange = { on -> vm.updateAiConfig { it.copy(lowBatteryWakelockBoost = on) } }
+                    )
+                    ToggleSettingRow(
+                        title = t("الشحن الليلي البارد الذكي (يحافظ على عمر البطارية)", "Smart Night Cool Charging"),
+                        subtitle = t("يخفض Turbo إلى Stock خلال ساعات النوم مع إبقاء True-Charge 100% نشطاً", "Steps Turbo → Stock during Night Quiet while keeping True-Charge 100% intact"),
+                        checked = cfg.nightCoolCharging,
+                        onCheckedChange = { on -> vm.updateAiConfig { it.copy(nightCoolCharging = on) } }
+                    )
+                    ToggleSettingRow(
+                        title = t("تفعيل حماية WakelockPro خلال ساعات النوم الهادئة", "Engage WakelockPro Saver in Night Quiet"),
+                        subtitle = t("يضمن أقصى سكون عميق ليلي ويعيد إعداداتك صباحاً", "Maximizes overnight deep sleep with strict safety & restores cleanly"),
+                        checked = cfg.nightWakelockBoost,
+                        onCheckedChange = { on -> vm.updateAiConfig { it.copy(nightWakelockBoost = on) } }
+                    )
+                    ToggleSettingRow(
+                        title = t("تفعيل مانع الوميض DC Dimming ليلاً", "Auto Anti-Flicker DC Dimming at Night"),
+                        subtitle = t("راحة للعين خلال نافذة النوم الهادئة", "Eye-care DC dimming active during Night Quiet window"),
+                        checked = cfg.nightDcDimming,
+                        onCheckedChange = { on -> vm.updateAiConfig { it.copy(nightDcDimming = on) } }
+                    )
                 }
             }
 
-            // 5. SMART TIME-OF-DAY SCHEDULES
+            // 6. SMART TIME-OF-DAY SCHEDULES
             item {
                 ObsidianCard {
                     SectionHeader(
                         title = t("جدولة الأوقات الذكية (Smart Schedules)", "Smart Time-of-Day Schedules"),
-                        subtitle = t("تخصيص سلوك الذكاء الاصطناعي حسب وقت اليوم (نوم هادئ / عمل / ألعاب)", "Adapt AI weights and silence prompts during specific daily windows"),
+                        subtitle = t("تخصيص سلوك الذكاء الاصطناعي حسب وقت اليوم (نوم هادئ / عمل / ألعاب)", "Adapt AI weights, Cool Charging, WakelockPro & silence prompts during daily windows"),
                         icon = ObsidianIcons.Leaf,
                         accent = ObsidianPalette.Emerald
                     )
 
                     ScheduleWindowEditor(
-                        title = t("ساعات النوم الهادئة (كتم إشعارات AI + أولوية بطارية)", "Night Quiet Window (Mute Prompts + Battery Bias)"),
+                        title = t("ساعات النوم الهادئة (كتم الإشعارات + شحن بارد + WakelockPro)", "Night Quiet Window (Mute Prompts + Cool Chg + Battery Bias)"),
                         window = cfg.nightQuietWindow,
                         onChange = { w -> vm.updateAiConfig { it.copy(nightQuietWindow = w) } }
                     )
@@ -301,12 +388,12 @@ fun AiSettingsScreen(
                 }
             }
 
-            // 6. LEARNED APP MEMORY & KERNEL OVERRIDE
+            // 7. LEARNED APP MEMORY & KERNEL OVERRIDE
             item {
                 ObsidianCard {
                     SectionHeader(
                         title = t("ذاكرة التطبيقات المتعلَّمة وربط النواة (${memories.size})", "Learned App Memory & Kernel Bridge (${memories.size})"),
-                        subtitle = t("تخصيص التطبيقات التلقائية دائماً أو المتجاهلة ومزامنة الأوزان للكيرنل", "Manage Always-Auto / Ignored apps and online weight calibration"),
+                        subtitle = t("تخصيص التطبيقات التلقائية دائماً أو المتجاهلة ومزامنة أوزان الألعاب والبرمجة والوسائط للكيرنل", "Manage Always-Auto / Ignored apps and calibrate Gaming/Compute/Media kernel weights"),
                         icon = ObsidianIcons.Shield,
                         accent = ObsidianPalette.Amethyst,
                         trailing = {
@@ -346,7 +433,7 @@ fun AiSettingsScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(m.appLabel.ifBlank { m.packageName }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "${if (isAr) m.policy.titleAr else m.policy.titleEn} · ✓${m.acceptCount} ✗${m.dismissCount} · bias ${"%.2f".format(m.gamingBias)}",
+                                    "${if (isAr) m.policy.titleAr else m.policy.titleEn} · ✓${m.acceptCount} ✗${m.dismissCount} · G:${"%.1f".format(m.gamingBias)} C:${"%.1f".format(m.computeBias)} M:${"%.1f".format(m.mediaBias)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

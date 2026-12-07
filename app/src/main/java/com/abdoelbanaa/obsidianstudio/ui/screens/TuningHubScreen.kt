@@ -52,19 +52,20 @@ fun TuningHubScreen(
     vm: ObsidianViewModel,
     activeSection: TuningSection,
     onSelectSection: (TuningSection) -> Unit,
-    onOpenWakelock: () -> Unit = {}
+    onOpenWakelock: () -> Unit = {},
+    onOpenAiSettings: () -> Unit = {}
 ) {
     when (activeSection) {
         TuningSection.HUB -> TuningHubOverview(vm) { sec ->
             if (sec == TuningSection.WAKELOCK_POWER) onOpenWakelock()
             else onSelectSection(sec)
         }
-        TuningSection.WAKELOCK_POWER -> WakelockPowerScreen(vm)
+        TuningSection.WAKELOCK_POWER -> WakelockPowerScreen(vm, onOpenAiSettings = onOpenAiSettings)
         TuningSection.CPU_GOVERNORS -> CpuTuningScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
         TuningSection.GPU_DEVFREQ -> GpuDevfreqScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
         TuningSection.MEMORY_ZRAM -> MemoryZramScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
         TuningSection.DISPLAY -> DisplayScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
-        TuningSection.VIBRATION -> VibrationScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
+        TuningSection.VIBRATION -> VibrationScreen(vm, onBack = { onSelectSection(TuningSection.HUB) }, onOpenAiSettings = onOpenAiSettings)
         TuningSection.STORAGE_NETWORK -> StorageNetworkScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
         TuningSection.THERMAL -> ThermalScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })
         TuningSection.INTEGRITY_RAW -> IntegrityAndRawExplorerScreen(vm, onBack = { onSelectSection(TuningSection.HUB) })

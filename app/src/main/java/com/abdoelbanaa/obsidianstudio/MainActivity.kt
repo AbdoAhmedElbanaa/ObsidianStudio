@@ -145,21 +145,32 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
                     vm = vm,
                     initialSubTab = aiSubTab,
                     openSettings = aiSettingsOpen,
-                    onOpenSettingsChange = { aiSettingsOpen = it }
+                    onOpenSettingsChange = { aiSettingsOpen = it },
+                    onOpenCpu = { tuningSection = TuningSection.CPU_GOVERNORS; activeTab = MainTab.TUNING },
+                    onOpenGpu = { tuningSection = TuningSection.GPU_DEVFREQ; activeTab = MainTab.TUNING },
+                    onOpenMemory = { tuningSection = TuningSection.MEMORY_ZRAM; activeTab = MainTab.TUNING },
+                    onOpenBattery = { activeTab = MainTab.BATTERY },
+                    onOpenWakelock = { activeTab = MainTab.WAKELOCK },
+                    onOpenVibration = { tuningSection = TuningSection.VIBRATION; activeTab = MainTab.TUNING },
+                    onOpenDisplay = { tuningSection = TuningSection.DISPLAY; activeTab = MainTab.TUNING },
+                    onOpenThermal = { tuningSection = TuningSection.THERMAL; activeTab = MainTab.TUNING }
                 )
                 MainTab.TUNING -> TuningHubScreen(
                     vm = vm,
                     activeSection = tuningSection,
                     onSelectSection = { tuningSection = it },
-                    onOpenWakelock = { activeTab = MainTab.WAKELOCK }
+                    onOpenWakelock = { activeTab = MainTab.WAKELOCK },
+                    onOpenAiSettings = { aiSubTab = AiTabMode.LIVE_AI; aiSettingsOpen = true; activeTab = MainTab.OBSIDIAN_AI }
                 )
                 MainTab.WAKELOCK -> WakelockPowerScreen(
                     vm = vm,
-                    onOpenBattery = { activeTab = MainTab.BATTERY }
+                    onOpenBattery = { activeTab = MainTab.BATTERY },
+                    onOpenAiSettings = { aiSubTab = AiTabMode.LIVE_AI; aiSettingsOpen = true; activeTab = MainTab.OBSIDIAN_AI }
                 )
                 MainTab.BATTERY -> BatteryLabScreen(
                     vm = vm,
-                    onOpenWakelock = { activeTab = MainTab.WAKELOCK }
+                    onOpenWakelock = { activeTab = MainTab.WAKELOCK },
+                    onOpenAiSettings = { aiSubTab = AiTabMode.LIVE_AI; aiSettingsOpen = true; activeTab = MainTab.OBSIDIAN_AI }
                 )
                 MainTab.REPORTS -> ReportsToolsScreen(vm = vm)
             }

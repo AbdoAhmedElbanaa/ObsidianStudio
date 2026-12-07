@@ -3,6 +3,7 @@ package com.abdoelbanaa.obsidianstudio.core.reports
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import com.abdoelbanaa.obsidianstudio.core.ai.AiConfig
 import com.abdoelbanaa.obsidianstudio.core.ai.AiDecisionEvent
 import com.abdoelbanaa.obsidianstudio.core.ai.AiInferenceResult
 import com.abdoelbanaa.obsidianstudio.core.data.ObsidianDatabase
@@ -26,6 +27,8 @@ data class FullDiagnosticBundle(
     val recentDmesgIssues: List<DmesgLine>,
     val recentAuditEntries: List<ChangeAuditEntry>,
     val aiLiveState: AiInferenceResult? = null,
+    val aiConfig: AiConfig? = null,
+    val learnedAppsCount: Int = 0,
     val recentAiDecisions: List<AiDecisionEvent> = emptyList(),
     val wakelockState: WakelockStudioState? = null,
     val dozeState: DozeState? = null
@@ -47,6 +50,8 @@ class ReportGenerator(
         dmesgIssues: List<DmesgLine>,
         auditEntries: List<ChangeAuditEntry>,
         aiLiveState: AiInferenceResult? = null,
+        aiConfig: AiConfig? = null,
+        learnedAppsCount: Int = 0,
         aiDecisions: List<AiDecisionEvent> = emptyList(),
         wakelockState: WakelockStudioState? = null,
         dozeState: DozeState? = null
@@ -68,6 +73,8 @@ class ReportGenerator(
             recentDmesgIssues = dmesgIssues.take(80),
             recentAuditEntries = auditEntries.take(50),
             aiLiveState = aiLiveState,
+            aiConfig = aiConfig,
+            learnedAppsCount = learnedAppsCount,
             recentAiDecisions = aiDecisions.take(30),
             wakelockState = wakelockState,
             dozeState = dozeState
@@ -187,10 +194,20 @@ class ReportGenerator(
         }
         b.aiLiveState?.let { ai ->
             appendLine()
-            appendLine("## 6. Obsidian AI Engine Telemetry")
-            appendLine("- **Detected Workload:** `${ai.winner.titleEn}` (${ai.confidencePct}%, MLP `${ai.inferenceMicros}us`)")
+            appendLine("## 6. Obsidian AI v2.0 Engine & Ecosystem Sync")
+            b.aiConfig?.let { ac ->
+                appendLine("- **AI Mode:** `${ac.operatingMode.titleEn}` (Enabled=`${ac.enabled}`, Auto-Restore=`${ac.autoRestoreOnExit}`, Conf>=`${ac.confidenceThresholdPct}%`, Learned Apps=`${b.learnedAppsCount}`)")
+                appendLine("- **Linked Subsystems:** FastCharge Step-Down=`${ac.thermalStepDownFastCharge}` | Night Cool Chg=`${ac.nightCoolCharging}` | WakelockPro Sync=`${ac.lowBatteryWakelockBoost || ac.nightWakelockBoost}` | Media Pack=`${ac.mediaPackEnabled}` | 4D Gaming Haptics=`${ac.gamingHapticsBoost}` | DC Dimming=`${ac.mediaDcDimming || ac.nightDcDimming}`")
+            }
+            appendLine("- **Detected Workload:** `${ai.winner.titleEn}` (${ai.confidencePct}%, MLP `${ai.inferenceMicros}us`)${if (ai.activeScheduleTag.isNotBlank()) " | Schedule: `${ai.activeScheduleTag}`" else ""}")
+            ai.activeSession?.let { sess ->
+                appendLine("- **Active AI Session:** `${sess.targetClass.titleEn}` (${sess.triggeredBy}) | Controlled: `${sess.controlledSubsystems.joinToString(", ")}` | Summary: ${sess.appliedSummary}")
+            }
+            if (ai.nightCoolChargingActive) {
+                appendLine("- **Night Cool Charging:** Active (FastChargePro stepped down to Stock with True-Charge preserved)")
+            }
             appendLine("- **Thermal Sensors:** Skin `${String.format(Locale.US, "%.1f°C", ai.features.socTempC)}` | Bat `${String.format(Locale.US, "%.1f°C", ai.features.batTempC)}` | CPU Die `${String.format(Locale.US, "%.1f°C", ai.kernelLink.tempCpuC)}` | GPU `${String.format(Locale.US, "%.1f°C", ai.kernelLink.tempGpuC)}` | Slope `${String.format(Locale.US, "%+.1f°C/min", ai.features.tempSlopeCPerMin)}`")
-            appendLine("- **Kernel AI Module (`/sys/kernel/obsidian_ai`):** ${if (ai.kernelLink.available) "Linked (${ai.kernelLink.totalInferences} inf, ${ai.kernelLink.totalTransitions} transitions, avg ${ai.kernelLink.avgInferenceUs}us)" else "Userspace Fallback"}")
+            appendLine("- **Kernel AI Module (`/sys/kernel/obsidian_ai`):** ${if (ai.kernelLink.available) "Linked (${ai.kernelLink.totalInferences} inf, ${ai.kernelLink.totalTransitions} transitions, avg ${ai.kernelLink.avgInferenceUs}us, weights `[${ai.kernelLink.weights.joinToString(" ")}]`)" else "Userspace Fallback"}")
             if (b.recentAiDecisions.isNotEmpty()) {
                 appendLine("### Recent AI Discoveries & Actions")
                 for (ev in b.recentAiDecisions.take(15)) {

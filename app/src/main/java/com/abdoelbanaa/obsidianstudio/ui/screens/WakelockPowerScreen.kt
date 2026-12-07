@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.abdoelbanaa.obsidianstudio.core.ai.AiSubsystem
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelParsers
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelPaths
 import com.abdoelbanaa.obsidianstudio.core.kernel.WakelockCatalog
@@ -80,11 +81,14 @@ private enum class AppListFilter(val titleAr: String, val titleEn: String) {
 @Composable
 fun WakelockPowerScreen(
     vm: ObsidianViewModel,
-    onOpenBattery: () -> Unit = {}
+    onOpenBattery: () -> Unit = {},
+    onOpenAiSettings: () -> Unit = {}
 ) {
     val snap by vm.snapshot.collectAsState()
     val wl by vm.wakelockState.collectAsState()
     val cfg by vm.wakelockConfig.collectAsState()
+    val aiLive by vm.aiLiveState.collectAsState()
+    val aiCfg by vm.aiConfig.collectAsState()
     val customPresets by vm.customWakelockPresets.collectAsState()
     val baseline by vm.wakelockBaseline.collectAsState()
     val androidPower by vm.androidPowerState.collectAsState()
@@ -243,6 +247,53 @@ fun WakelockPowerScreen(
     ) {
         // 1. HERO DEEP-SLEEP & WAKELOCK MISSION CONTROL BANNER
         item {
+            val aiManagingWl = aiLive.activeSession?.controlledSubsystems?.let {
+                AiSubsystem.WAKELOCK_POWER.key in it || AiSubsystem.GPU_IDLER.key in it
+            } == true
+            if (aiCfg.enabled && (aiManagingWl || aiCfg.lowBatteryWakelockBoost || aiCfg.nightWakelockBoost)) {
+                val aiCol = if (aiManagingWl) ObsidianPalette.Emerald else ObsidianPalette.Amethyst
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable { onOpenAiSettings() },
+                    shape = RoundedCornerShape(20.dp),
+                    color = aiCol.copy(alpha = 0.11f),
+                    border = BorderStroke(1.dp, aiCol.copy(alpha = 0.38f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(ObsidianIcons.AiBrain, contentDescription = null, tint = aiCol, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = if (aiManagingWl) {
+                                    t("Obsidian AI يدير الطاقة مؤقتاً (حارس الانجراف متوقف بسلام)", "Obsidian AI Coordinating Power (Drift Guard Paused)")
+                                } else {
+                                    t("مترابط مع Obsidian AI v2.0 (strict_safety=1)", "Linked with Obsidian AI v2.0 (strict_safety=1)")
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = aiCol
+                            )
+                            Text(
+                                text = t(
+                                    "توفير البطارية: ${if (aiCfg.lowBatteryWakelockBoost) "ON" else "OFF"} · حماية ليلية: ${if (aiCfg.nightWakelockBoost) "ON" else "OFF"}",
+                                    "Low-Bat Boost: ${if (aiCfg.lowBatteryWakelockBoost) "ON" else "OFF"} · Night Saver: ${if (aiCfg.nightWakelockBoost) "ON" else "OFF"}"
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = onOpenAiSettings) {
+                            Text(t("إعدادات AI", "AI Sync"))
+                        }
+                    }
+                }
+            }
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(28.dp),

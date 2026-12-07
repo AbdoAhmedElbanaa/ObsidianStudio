@@ -1,10 +1,13 @@
 package com.abdoelbanaa.obsidianstudio
 
 import com.abdoelbanaa.obsidianstudio.core.ai.*
+import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Test
 
 class ObsidianAiUnitTest {
+
+    private val compatJson = Json { ignoreUnknownKeys = true }
 
     @Test
     fun neuralModel_classifiesGamingScenarioAccurately() {
@@ -175,5 +178,142 @@ class ObsidianAiUnitTest {
         assertFalse(cfg.computeEnsureMglru)
         val tel = KernelAiTelemetry()
         assertEquals(1000, tel.sampleIntervalMs)
+    }
+
+    @Test
+    fun neuralModel_classifiesMediaPlayback_andLearnsMediaBias() {
+        val mediaFeat = AiFeatureVector(
+            littleLoadPct = 22f,
+            bigLoadPct = 14f,
+            littleFreqPct = 40f,
+            bigFreqPct = 20f,
+            gpuBusyPct = 32f,
+            gpuFreqMhz = 315,
+            socTempC = 34f,
+            batTempC = 32f,
+            touchRatePerSec = 0.5f,
+            batteryPct = 70,
+            isLandscape = true,
+            isMediaApp = true,
+            foregroundPackage = "com.google.android.youtube",
+            foregroundLabel = "YouTube"
+        )
+        val (winner, probs) = ObsidianNeuralModel.infer(mediaFeat)
+        assertEquals(AiWorkloadClass.MEDIA, winner)
+        assertTrue((probs[AiWorkloadClass.MEDIA] ?: 0f) > 0.50f)
+
+        val learned = AiDecisionEngine.computeOnlineFeedback(
+            existing = null,
+            packageName = "com.google.android.youtube",
+            appLabel = "YouTube",
+            workload = AiWorkloadClass.MEDIA,
+            accepted = true,
+            alwaysAuto = true
+        )
+        assertEquals(AiAppPolicy.AUTO, learned.policy)
+        assertTrue(learned.mediaBias > 0f)
+    }
+
+    @Test
+    fun decisionEngine_escalatesThermalGuard_whenFastChargeProGuardActive() {
+        val engine = AiDecisionEngine()
+        val fcHotFeat = AiFeatureVector(
+            littleLoadPct = 40f,
+            bigLoadPct = 35f,
+            gpuBusyPct = 18f,
+            socTempC = 43.5f,
+            batTempC = 42.5f,
+            tempSlopeCPerMin = 1.6f,
+            batteryPct = 65,
+            isCharging = true,
+            fastChargeMode = 2,
+            fastChargeGuardActive = true
+        )
+        val cfg = AiConfig(
+            enabled = true,
+            operatingMode = AiOperatingMode.HYBRID,
+            confidenceThresholdPct = 55,
+            entryHoldSeconds = 4,
+            thermalTempTriggerC = 46f
+        )
+        val (r1, d1) = engine.evaluate(1_000L, 14, cfg, fcHotFeat, KernelAiTelemetry(), "daily_smooth", null)
+        assertEquals(AiWorkloadClass.THERMAL_GUARD, r1.winner)
+        assertTrue(d1 is AiActionDirective.None)
+
+        // Thermal Guard escalates within <=2s hold silently even in HYBRID mode
+        val (_, d2) = engine.evaluate(3_500L, 14, cfg, fcHotFeat, KernelAiTelemetry(), "daily_smooth", null)
+        assertTrue(d2 is AiActionDirective.ApplySilent)
+        assertEquals(AiWorkloadClass.THERMAL_GUARD, (d2 as AiActionDirective.ApplySilent).targetClass)
+    }
+
+    @Test
+    fun decisionEngine_yieldsToPerAppRule_exceptThermalEmergency() {
+        val engine = AiDecisionEngine()
+        val gamingFeat = AiFeatureVector(
+            littleLoadPct = 65f,
+            bigLoadPct = 88f,
+            gpuBusyPct = 85f,
+            gpuFreqMhz = 750,
+            socTempC = 39f,
+            touchRatePerSec = 20f,
+            isGameCategory = true,
+            isLandscape = true,
+            foregroundPackage = "com.tencent.ig"
+        )
+        val cfg = AiConfig(enabled = true, operatingMode = AiOperatingMode.AUTONOMOUS, confidenceThresholdPct = 60, entryHoldSeconds = 2)
+
+        // Per-App rule active -> AI yields non-thermal Gaming boost
+        engine.evaluate(1_000L, 15, cfg, gamingFeat, KernelAiTelemetry(), "gaming_pro", null, perAppRuleActive = true)
+        val (_, dGame) = engine.evaluate(5_000L, 15, cfg, gamingFeat, KernelAiTelemetry(), "gaming_pro", null, perAppRuleActive = true)
+        assertTrue(dGame is AiActionDirective.None)
+
+        // Thermal emergency -> AI MUST still intervene even when Per-App rule is active!
+        val hotFeat = gamingFeat.copy(socTempC = 52f, batTempC = 44f, tempSlopeCPerMin = 3.5f, isCharging = true)
+        engine.evaluate(10_000L, 15, cfg, hotFeat, KernelAiTelemetry(), "gaming_pro", null, perAppRuleActive = true)
+        val (_, dTherm) = engine.evaluate(13_000L, 15, cfg, hotFeat, KernelAiTelemetry(), "gaming_pro", null, perAppRuleActive = true)
+        assertTrue(dTherm is AiActionDirective.ApplySilent)
+        assertEquals(AiWorkloadClass.THERMAL_GUARD, (dTherm as AiActionDirective.ApplySilent).targetClass)
+    }
+
+    @Test
+    fun decisionEngine_respectsKernelOverride_andManualRestore() {
+        val engine = AiDecisionEngine()
+        val cfg = AiConfig(enabled = true, operatingMode = AiOperatingMode.HYBRID, confidenceThresholdPct = 70)
+        val kTel = KernelAiTelemetry(available = true, overrideClass = AiWorkloadClass.HEAVY_COMPUTE.kernelId)
+        val (res, dir) = engine.evaluate(1_000L, 14, cfg, AiFeatureVector(), kTel, "daily_smooth", null)
+
+        assertEquals(AiWorkloadClass.HEAVY_COMPUTE, res.winner)
+        assertEquals(100, res.confidencePct)
+        assertTrue(dir is AiActionDirective.ApplySilent)
+        assertEquals(AiWorkloadClass.HEAVY_COMPUTE, engine.activeBoostedClass)
+
+        val restored = engine.requestManualRestore()
+        assertNotNull(restored)
+        assertEquals("daily_smooth", restored?.first)
+        assertEquals(AiWorkloadClass.HEAVY_COMPUTE, restored?.second)
+        assertNull(engine.activeBoostedClass)
+    }
+
+    @Test
+    fun aiConfigV2_decodesLegacyV1JsonWithoutErrors() {
+        val legacyV1Json = """
+            {
+              "enabled": true,
+              "operatingMode": "AUTONOMOUS",
+              "confidenceThresholdPct": 75,
+              "gamingAutoBypassCharge": false
+            }
+        """.trimIndent()
+        val decoded = compatJson.decodeFromString<AiConfig>(legacyV1Json)
+        assertTrue(decoded.enabled)
+        assertEquals(AiOperatingMode.AUTONOMOUS, decoded.operatingMode)
+        assertEquals(75, decoded.confidenceThresholdPct)
+        assertFalse(decoded.gamingAutoBypassCharge)
+        // New v2.0 fields get clean defaults
+        assertTrue(decoded.mediaPackEnabled)
+        assertTrue(decoded.thermalStepDownFastCharge)
+        assertTrue(decoded.lowBatteryWakelockBoost)
+        assertTrue(decoded.nightCoolCharging)
+        assertFalse(decoded.gamingHapticsBoost)
     }
 }

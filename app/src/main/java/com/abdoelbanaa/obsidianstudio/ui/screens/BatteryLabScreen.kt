@@ -1,6 +1,7 @@
 package com.abdoelbanaa.obsidianstudio.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -8,8 +9,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.abdoelbanaa.obsidianstudio.core.ai.AiSubsystem
 import com.abdoelbanaa.obsidianstudio.ui.ObsidianViewModel
 import com.abdoelbanaa.obsidianstudio.ui.components.*
 import com.abdoelbanaa.obsidianstudio.ui.theme.*
@@ -19,7 +22,8 @@ import kotlin.math.roundToInt
 @Composable
 fun BatteryLabScreen(
     vm: ObsidianViewModel,
-    onOpenWakelock: () -> Unit = {}
+    onOpenWakelock: () -> Unit = {},
+    onOpenAiSettings: () -> Unit = {}
 ) {
     LaunchedEffect(Unit) { vm.refreshBatteryAnalytics(24) }
 
@@ -27,9 +31,13 @@ fun BatteryLabScreen(
     val hist by vm.history.collectAsState()
     val settings by vm.settings.collectAsState()
     val fcConfig by vm.fastChargeConfig.collectAsState()
+    val aiLive by vm.aiLiveState.collectAsState()
+    val aiCfg by vm.aiConfig.collectAsState()
     val summary by vm.batterySummary.collectAsState()
     val dbSamples by vm.historicalSamples.collectAsState()
     val ct = snap.chargingTruth
+    val aiControllingCharge = (aiLive.activeSession?.controlledSubsystems?.contains(AiSubsystem.FAST_CHARGE.key) == true) ||
+        aiLive.nightCoolChargingActive
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -93,6 +101,53 @@ fun BatteryLabScreen(
                     height = 90.dp,
                     unitSuffix = "W"
                 )
+            }
+        }
+
+        // 1A. OBSIDIAN AI CHARGE COORDINATION STRIP
+        if (aiCfg.enabled) {
+            item {
+                val accent = if (aiControllingCharge) ObsidianPalette.Amber else ObsidianPalette.Amethyst
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable { onOpenAiSettings() },
+                    shape = RoundedCornerShape(20.dp),
+                    color = accent.copy(alpha = 0.11f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.38f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(ObsidianIcons.AiBrain, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = when {
+                                    aiLive.nightCoolChargingActive -> t("AI نشط: شحن ليلي بارد (Stock) مع True-Charge", "AI Active: Night Cool Charging (Stock + True-Charge)")
+                                    aiControllingCharge -> t("AI ينسّق الشحن وBypass حالياً (${aiLive.activeSession?.targetClass?.titleAr.orEmpty()})", "AI Managing Charge/Bypass (${aiLive.activeSession?.targetClass?.titleEn.orEmpty()})")
+                                    else -> t("مرتبط بمحرك Obsidian AI v2.0", "Synced with Obsidian AI v2.0")
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = accent
+                            )
+                            Text(
+                                text = t(
+                                    "تهدئة حرارية: ${if (aiCfg.thermalStepDownFastCharge) "ON" else "OFF"} · Bypass ألعاب: ${if (aiCfg.gamingAutoBypassCharge) "ON" else "OFF"} · شحن ليلي: ${if (aiCfg.nightCoolCharging) "ON" else "OFF"}",
+                                    "Thermal Step-Down: ${if (aiCfg.thermalStepDownFastCharge) "ON" else "OFF"} · Game Bypass: ${if (aiCfg.gamingAutoBypassCharge) "ON" else "OFF"} · Night Cool: ${if (aiCfg.nightCoolCharging) "ON" else "OFF"}"
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = onOpenAiSettings) {
+                            Text(t("تخصيص", "Tune"))
+                        }
+                    }
+                }
             }
         }
 

@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.abdoelbanaa.obsidianstudio.core.ai.AiSubsystem
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelParsers
 import com.abdoelbanaa.obsidianstudio.core.model.AndroidHapticTestKind
 import com.abdoelbanaa.obsidianstudio.core.model.VibrationDiagType
@@ -31,14 +32,21 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun VibrationScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
+fun VibrationScreen(
+    vm: ObsidianViewModel,
+    onBack: () -> Unit,
+    onOpenAiSettings: () -> Unit = {}
+) {
     LaunchedEffect(Unit) { vm.refreshVibration() }
 
     val vib by vm.vibrationState.collectAsState()
     val cfg by vm.vibrationConfig.collectAsState()
+    val aiLive by vm.aiLiveState.collectAsState()
+    val aiCfg by vm.aiConfig.collectAsState()
     val customPresets by vm.customVibrationPresets.collectAsState()
     val busy by vm.busy.collectAsState()
     val isAr = LocalIsArabic.current
+    val aiManagingHaptics = aiLive.activeSession?.controlledSubsystems?.contains(AiSubsystem.HAPTICS.key) == true
 
     val allPresets = remember(customPresets) { VibrationPreset.BUILT_IN + customPresets }
     val activePreset = allPresets.firstOrNull { it.id == cfg.activePresetId }
@@ -104,8 +112,29 @@ fun VibrationScreen(vm: ObsidianViewModel, onBack: () -> Unit) {
                         if (cfg.hasCustomSaved && cfg.applyOnBoot) {
                             StatusPill(t("تلقائي عند الإقلاع", "Boot Restore ON"), ObsidianPalette.Amethyst)
                         }
+                        if (aiManagingHaptics) {
+                            StatusPill(t("AI: تعزيز 4D للألعاب نشط", "AI: 4D Gaming Active"), ObsidianPalette.Coral)
+                        } else if (aiCfg.enabled && aiCfg.gamingHapticsBoost) {
+                            StatusPill(t("مرتبط بـ AI للألعاب", "AI Gaming Linked"), ObsidianPalette.Cyan)
+                        }
                         if (savedTimeLabel.isNotBlank()) {
                             StatusPill(savedTimeLabel, MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (aiCfg.enabled && (aiManagingHaptics || aiCfg.gamingHapticsBoost)) {
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(
+                            onClick = onOpenAiSettings,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                        ) {
+                            Text(
+                                text = if (aiManagingHaptics) {
+                                    t("Obsidian AI يدير اهتزاز الألعاب الآن (حارس الانجراف متوقف مؤقتاً) · إعدادات AI", "Obsidian AI boosting Gaming Haptics (drift guard paused) · AI Settings")
+                                } else {
+                                    t("اهتزاز 4D للألعاب مرتبط بمحرك AI — اضغط للتخصيص", "Gaming 4D Haptics linked to Obsidian AI — tap to configure")
+                                },
+                                style = MaterialTheme.typography.labelSmall
+                            )
                         }
                     }
 

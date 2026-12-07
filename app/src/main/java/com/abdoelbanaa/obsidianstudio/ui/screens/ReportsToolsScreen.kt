@@ -4,6 +4,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -102,7 +103,7 @@ fun ReportsToolsScreen(vm: ObsidianViewModel) {
                     fontWeight = FontWeight.Bold
                 )
             }
-            items(reports, key = { it.id }) { rep ->
+            itemsIndexed(reports, key = { idx, rep -> "rep_${idx}_${rep.id}" }) { _, rep ->
                 val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(rep.createdAtMs))
                 ObsidianCard {
                     Text(rep.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)

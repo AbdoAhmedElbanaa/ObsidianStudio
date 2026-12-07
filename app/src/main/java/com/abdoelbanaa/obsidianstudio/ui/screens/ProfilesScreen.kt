@@ -4,9 +4,11 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,12 +28,16 @@ import com.abdoelbanaa.obsidianstudio.ui.theme.*
 import kotlin.math.roundToInt
 
 @Composable
-fun ProfilesScreen(vm: ObsidianViewModel) {
+fun ProfilesScreen(
+    vm: ObsidianViewModel,
+    onOpenAiSettings: () -> Unit = {}
+) {
     LaunchedEffect(Unit) { vm.refreshProfilesAndRules() }
 
     val profiles by vm.profiles.collectAsState()
     val rules by vm.perAppRules.collectAsState()
     val settings by vm.settings.collectAsState()
+    val aiCfg by vm.aiConfig.collectAsState()
     val apps by vm.installedApps.collectAsState()
     val isAr = LocalIsArabic.current
     val context = LocalContext.current
@@ -62,14 +68,17 @@ fun ProfilesScreen(vm: ObsidianViewModel) {
                         Text(t("حفظ الإعدادات الحالية", "Save Live Profile"))
                     }
                     FilledTonalButton(onClick = { showImportDialog = true }) {
-                        Text(t("استيراد JSON", "Import JSON"))
+                        Text(t("استيراد JSON", "Import"))
+                    }
+                    OutlinedButton(onClick = onOpenAiSettings) {
+                        Text(t("ربط AI", "AI Bind"))
                     }
                 }
             }
         }
 
-        // 2. PROFILES LIST
-        items(profiles, key = { it.id }) { prof ->
+        // 2. PROFILES LIST (with Live Obsidian AI Workload Bindings)
+        itemsIndexed(profiles, key = { idx, prof -> "prof_${idx}_${prof.id}" }) { _, prof ->
             val selected = prof.id == settings.activeProfileId
             val accent = when (prof.category) {
                 "gaming" -> ObsidianPalette.Coral
@@ -78,6 +87,13 @@ fun ProfilesScreen(vm: ObsidianViewModel) {
                 "battery" -> ObsidianPalette.Amber
                 "custom" -> ObsidianPalette.Amethyst
                 else -> MaterialTheme.colorScheme.primary
+            }
+            val aiBindings = buildList {
+                if (aiCfg.gamingProfileId == prof.id) add(if (isAr) "AI: ألعاب" else "AI: Gaming")
+                if (aiCfg.computeProfileId == prof.id) add(if (isAr) "AI: برمجة" else "AI: Compute")
+                if (aiCfg.mediaPackEnabled && aiCfg.mediaProfileId == prof.id) add(if (isAr) "AI: وسائط" else "AI: Media")
+                if (aiCfg.thermalFallbackProfileId == prof.id) add(if (isAr) "AI: حرارة" else "AI: Thermal")
+                if (aiCfg.lowBatteryProfileId == prof.id) add(if (isAr) "AI: بطارية" else "AI: Battery")
             }
             Surface(
                 modifier = Modifier
@@ -105,6 +121,16 @@ fun ProfilesScreen(vm: ObsidianViewModel) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (selected) StatusPill(t("مفعّل", "Active"), ObsidianPalette.Emerald)
                             StatusPill("${prof.knobs.size} knobs", accent)
+                        }
+                    }
+                    if (aiBindings.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            for (tag in aiBindings) {
+                                StatusPill(tag, ObsidianPalette.Amethyst)
+                            }
                         }
                     }
                     Text(

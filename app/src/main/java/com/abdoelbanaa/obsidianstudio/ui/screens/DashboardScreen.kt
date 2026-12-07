@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.abdoelbanaa.obsidianstudio.core.ai.AiSubsystem
 import com.abdoelbanaa.obsidianstudio.core.model.KernelProfile
 import com.abdoelbanaa.obsidianstudio.ui.ObsidianViewModel
 import com.abdoelbanaa.obsidianstudio.ui.components.*
@@ -231,9 +232,10 @@ fun DashboardScreen(
             }
         }
 
-        // 2. LIVE OBSIDIAN AI STATUS STRIP
+        // 2. LIVE OBSIDIAN AI v2.0 STATUS & ACTIVE SESSION STRIP
         item {
             val aiAccent = workloadColor(aiLive.winner)
+            val activeSession = aiLive.activeSession
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -243,31 +245,67 @@ fun DashboardScreen(
                 color = aiAccent.copy(alpha = 0.12f),
                 border = BorderStroke(1.dp, aiAccent.copy(alpha = 0.4f))
             ) {
-                Row(
+                Column(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(ObsidianIcons.AiBrain, contentDescription = null, tint = aiAccent, modifier = Modifier.size(24.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Obsidian AI · ${if (isAr) aiLive.winner.titleAr else aiLive.winner.titleEn} (${aiLive.confidencePct}%)",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = aiAccent
-                        )
-                        Text(
-                            text = "${if (isAr) aiCfg.operatingMode.titleAr else aiCfg.operatingMode.titleEn} · " +
-                                if (aiLive.kernelLink.available) t("نواة AI متصلة", "Kernel AI Linked") else "MLP ${aiLive.inferenceMicros}µs",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(ObsidianIcons.AiBrain, contentDescription = null, tint = aiAccent, modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Obsidian AI · ${if (isAr) aiLive.winner.titleAr else aiLive.winner.titleEn} (${aiLive.confidencePct}%)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = aiAccent
+                            )
+                            Text(
+                                text = "${if (isAr) aiCfg.operatingMode.titleAr else aiCfg.operatingMode.titleEn} · " +
+                                    if (aiLive.kernelLink.available) t("نواة AI متصلة", "Kernel AI Linked") else "MLP ${aiLive.inferenceMicros}µs",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (activeSession != null) {
+                            FilledTonalButton(
+                                onClick = { vm.restoreAiBaselineNow() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(t("استعادة", "Restore"), style = MaterialTheme.typography.labelSmall)
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = onOpenAiSettings,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(t("إعدادات AI", "AI Settings"), style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
-                    FilledTonalButton(
-                        onClick = onOpenAiSettings,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(t("إعدادات AI", "AI Settings"), style = MaterialTheme.typography.labelSmall)
+
+                    if (activeSession != null || aiLive.nightCoolChargingActive) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (activeSession != null) {
+                                StatusPill(
+                                    text = "${t("نشط", "ACTIVE")}: ${if (isAr) activeSession.targetClass.titleAr else activeSession.targetClass.titleEn}",
+                                    color = workloadColor(activeSession.targetClass)
+                                )
+                                for (k in activeSession.controlledSubsystems) {
+                                    val sub = AiSubsystem.fromKey(k)
+                                    if (sub != null) {
+                                        StatusPill(if (isAr) sub.titleAr else sub.titleEn, aiAccent)
+                                    }
+                                }
+                            }
+                            if (aiLive.nightCoolChargingActive) {
+                                StatusPill(t("شحن ليلي بارد 🌙", "Night Cool Chg 🌙"), ObsidianPalette.Cyan)
+                            }
+                        }
                     }
                 }
             }
