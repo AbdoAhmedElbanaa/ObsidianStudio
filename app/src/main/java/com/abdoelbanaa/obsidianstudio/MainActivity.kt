@@ -8,7 +8,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -63,7 +62,6 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
     var tuningSection by remember { mutableStateOf(TuningSection.HUB) }
     var aiSubTab by remember { mutableStateOf(AiTabMode.LIVE_AI) }
     var aiSettingsOpen by remember { mutableStateOf(false) }
-    val actionToast by vm.actionToast.collectAsState()
     val isAr = LocalIsArabic.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -93,6 +91,7 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
+        snackbarHost = { ObsidianActionToastHost(vm) },
         bottomBar = {
             NavigationBar(tonalElevation = 3.dp) {
                 for (tab in MainTab.entries) {
@@ -164,12 +163,21 @@ private fun ObsidianStudioApp(vm: ObsidianViewModel) {
                 )
                 MainTab.REPORTS -> ReportsToolsScreen(vm = vm)
             }
-
-            ObsidianActionToastOverlay(
-                state = actionToast,
-                onDismiss = { vm.dismissActionToast() },
-                modifier = Modifier.align(Alignment.BottomCenter)
-            )
         }
     }
+}
+
+/**
+ * Isolated recomposition scope for the live ActionToast overlay mounted in Scaffold's
+ * official snackbarHost slot (always placed above bottomBar and screen content without
+ * recomposing the active tab screen or intercepting touches outside the pill).
+ */
+@Composable
+private fun ObsidianActionToastHost(vm: ObsidianViewModel) {
+    val actionToast by vm.actionToast.collectAsState()
+    ObsidianActionToastOverlay(
+        state = actionToast,
+        onDismiss = { vm.dismissActionToast() },
+        modifier = Modifier.imePadding()
+    )
 }

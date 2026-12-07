@@ -168,11 +168,16 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
 
     init {
         viewModelScope.launch {
-            val ok = RootShell.probeRoot(forceReconnect = false)
-            if (ok) {
-                KernelAiBridge.syncConfig(prefs.aiConfig.value)
-                reconcileSavedVibrationIfNeeded()
-                reconcileSavedWakelockIfNeeded()
+            try {
+                val ok = RootShell.probeRoot(forceReconnect = false)
+                if (ok) {
+                    KernelAiBridge.syncConfig(prefs.aiConfig.value)
+                    reconcileSavedVibrationIfNeeded()
+                    reconcileSavedWakelockIfNeeded()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
             }
             syncMonitorService()
             refreshProfilesAndRules()
@@ -229,20 +234,26 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onAppResumed() = viewModelScope.launch {
-        if (!RootShell.rootGranted.value) {
-            val ok = RootShell.probeRoot(forceReconnect = true)
-            if (ok) {
-                app.telemetryReader.invalidateStaticCache()
-                KernelAiBridge.syncConfig(prefs.aiConfig.value)
-                app.sampleTelemetryShared(minAgeMs = 0L)
+        try {
+            if (!RootShell.rootGranted.value) {
+                // Never force-close an active rootShell started by init {} during cold launch!
+                val ok = RootShell.probeRoot(forceReconnect = false)
+                if (ok) {
+                    app.telemetryReader.invalidateStaticCache()
+                    KernelAiBridge.syncConfig(prefs.aiConfig.value)
+                    scheduleSnapshotRefresh(0L)
+                    reconcileSavedVibrationIfNeeded()
+                    reconcileSavedWakelockIfNeeded()
+                    refreshAllSubsystems()
+                    notify("Root connected (UID=0 · ${RootShell.diagnostics.value.strategy})")
+                }
+            } else {
                 reconcileSavedVibrationIfNeeded()
                 reconcileSavedWakelockIfNeeded()
-                refreshAllSubsystems()
-                notify("Root connected (UID=0 · ${RootShell.diagnostics.value.strategy})")
             }
-        } else {
-            reconcileSavedVibrationIfNeeded()
-            reconcileSavedWakelockIfNeeded()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
         }
     }
 
@@ -250,7 +261,8 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         loadingAr = "جاري فحص وتثبيت جلسة الروت…",
         loadingEn = "Reconnecting root session…",
         detailAr = "UID=0 عبر KazeSU / libsu",
-        detailEn = "UID=0 via KazeSU / libsu"
+        detailEn = "UID=0 via KazeSU / libsu",
+        timeoutMs = 38_000L
     ) {
         val ok = RootShell.probeRoot(forceReconnect = true)
         if (ok) {
@@ -718,7 +730,8 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         loadingAr = "جاري إعادة تهيئة ZRAM…",
         loadingEn = "Reconfiguring ZRAM…",
         detailAr = "${sizeMb}MB ($algorithm)",
-        detailEn = "${sizeMb}MB ($algorithm)"
+        detailEn = "${sizeMb}MB ($algorithm)",
+        timeoutMs = 50_000L
     ) {
         _busy.value = true
         try {
@@ -1755,7 +1768,8 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
 
     fun runFstrim() = runAction(
         loadingAr = "جاري تشغيل FSTRIM للتخزين…",
-        loadingEn = "Running FSTRIM…"
+        loadingEn = "Running FSTRIM…",
+        timeoutMs = 50_000L
     ) {
         _busy.value = true
         try {
@@ -3456,7 +3470,8 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         loadingAr = "جاري إنشاء التقرير الشامل…",
         loadingEn = "Generating system report…",
         detailAr = title,
-        detailEn = title
+        detailEn = title,
+        timeoutMs = 45_000L
     ) {
         _busy.value = true
         try {
@@ -3614,7 +3629,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         )
         var finished = false
         try {
-            val res = withContext(Dispatchers.IO) { RootShell.execBest(script) }
+            val res = withContext(Dispatchers.IO) { RootShell.execScriptIsolated(script, timeoutMs = 35_000L) }
             val outcome = if (res.code == 0) {
                 ActionOutcome(
                     phase = ActionToastPhase.SUCCESS,
@@ -3678,7 +3693,8 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         if (delayMs == Long.MAX_VALUE) return
         toastDismissJob = viewModelScope.launch {
             delay(delayMs)
-            if (_actionToast.value?.id == id && pendingActions.get() <= 0) {
+            val cur = _actionToast.value
+            if (cur != null && cur.id == id && cur.phase != ActionToastPhase.LOADING) {
                 _actionToast.value = null
             }
         }
@@ -3772,6 +3788,20 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                             scheduleToastDismiss(cur.id, cur.phase)
                         }
                     }
+                } else {
+                    val doneId = actionSeq.incrementAndGet()
+                    _actionToast.value = ActionToastState(
+                        id = doneId,
+                        phase = outcome.phase,
+                        titleAr = outcome.titleAr,
+                        titleEn = outcome.titleEn,
+                        detailAr = outcome.detailAr,
+                        detailEn = outcome.detailEn,
+                        verifiedValue = cleanVal,
+                        elapsedMs = elapsed,
+                        pendingCount = remaining
+                    )
+                    if (remaining == 0) scheduleToastDismiss(doneId, outcome.phase)
                 }
             }
         }
@@ -3785,7 +3815,6 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         detailEn: String = "",
         verifiedValue: String = ""
     ) {
-        if (pendingActions.get() > 0 && phase != ActionToastPhase.ERROR) return
         val id = actionSeq.incrementAndGet()
         _actionToast.value = ActionToastState(
             id = id,
@@ -3798,9 +3827,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             elapsedMs = null,
             pendingCount = pendingActions.get()
         )
-        if (pendingActions.get() <= 0) {
-            scheduleToastDismiss(id, phase)
-        }
+        scheduleToastDismiss(id, phase)
     }
 
     private fun runAction(
@@ -3808,6 +3835,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         loadingEn: String,
         detailAr: String = "",
         detailEn: String = "",
+        timeoutMs: Long = 16_000L,
         optimistic: (() -> Unit)? = null,
         block: suspend () -> ActionOutcome
     ): Job {
@@ -3817,7 +3845,17 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             var finished = false
             try {
                 val outcome = try {
-                    withContext(Dispatchers.IO) { block() }
+                    withTimeout(timeoutMs) {
+                        withContext(Dispatchers.IO) { block() }
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    ActionOutcome(
+                        phase = ActionToastPhase.ERROR,
+                        titleAr = "انتهت مهلة التنفيذ",
+                        titleEn = "Action timed out",
+                        detailAr = "تحقق من صلاحية الروت في KazeSU ثم أعد المحاولة",
+                        detailEn = "Check KazeSU root grant and retry"
+                    )
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {

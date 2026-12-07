@@ -13,8 +13,8 @@ android {
         applicationId = "com.abdoelbanaa.obsidianstudio"
         minSdk = 29
         targetSdk = 37
-        versionCode = 10
-        versionName = "1.4.0-WakelockPro"
+        versionCode = 11
+        versionName = "1.4.1-WakelockPro"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

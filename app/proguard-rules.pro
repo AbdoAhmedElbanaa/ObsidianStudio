@@ -3,6 +3,8 @@
 -keep class com.abdoelbanaa.obsidianstudio.core.model.** { *; }
 -keep class com.abdoelbanaa.obsidianstudio.core.data.** { *; }
 -keep class com.abdoelbanaa.obsidianstudio.core.ai.** { *; }
+-keep class com.abdoelbanaa.obsidianstudio.ui.components.ActionToastState { *; }
+-keep class com.abdoelbanaa.obsidianstudio.ui.components.ActionToastPhase { *; }
 -keep class com.topjohnwu.superuser.** { *; }
 -keepclassmembers class * {
     @kotlinx.serialization.Serializable <fields>;

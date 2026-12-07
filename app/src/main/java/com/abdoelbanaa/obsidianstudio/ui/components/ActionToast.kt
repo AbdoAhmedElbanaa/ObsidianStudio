@@ -3,13 +3,9 @@ package com.abdoelbanaa.obsidianstudio.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -21,16 +17,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.abdoelbanaa.obsidianstudio.ui.theme.LocalIsArabic
 import com.abdoelbanaa.obsidianstudio.ui.theme.ObsidianPalette
 
@@ -41,6 +41,7 @@ enum class ActionToastPhase {
     ERROR
 }
 
+@Immutable
 data class ActionToastState(
     val id: Long,
     val phase: ActionToastPhase,
@@ -99,29 +100,31 @@ fun ObsidianActionToastOverlay(
     modifier: Modifier = Modifier
 ) {
     val isAr = LocalIsArabic.current
+    var renderedState by remember { mutableStateOf<ActionToastState?>(null) }
+    if (state != null) {
+        renderedState = state
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .zIndex(100f),
         contentAlignment = Alignment.BottomCenter
     ) {
         AnimatedVisibility(
             visible = state != null,
             enter = slideInVertically(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMedium
-                ),
-                initialOffsetY = { it / 2 + 40 }
-            ) + fadeIn(tween(140)) + scaleIn(initialScale = 0.94f, animationSpec = tween(140)),
+                animationSpec = tween(160),
+                initialOffsetY = { it / 2 + 28 }
+            ) + fadeIn(tween(120)),
             exit = slideOutVertically(
-                animationSpec = tween(180),
-                targetOffsetY = { it / 2 + 30 }
-            ) + fadeOut(tween(160)) + scaleOut(targetScale = 0.95f, animationSpec = tween(160))
+                animationSpec = tween(170),
+                targetOffsetY = { it / 2 + 24 }
+            ) + fadeOut(tween(140))
         ) {
-            if (state != null) {
-                val targetAccent = when (state.phase) {
+            val active = state ?: renderedState
+            if (active != null) {
+                val targetAccent = when (active.phase) {
                     ActionToastPhase.LOADING -> ObsidianPalette.Cyan
                     ActionToastPhase.SUCCESS -> ObsidianPalette.Emerald
                     ActionToastPhase.WARNING -> ObsidianPalette.Amber
@@ -129,25 +132,26 @@ fun ObsidianActionToastOverlay(
                 }
                 val accent by animateColorAsState(
                     targetValue = targetAccent,
-                    animationSpec = tween(180),
+                    animationSpec = tween(160),
                     label = "toast_accent"
                 )
-                val title = if (isAr) state.titleAr.ifBlank { state.titleEn } else state.titleEn.ifBlank { state.titleAr }
-                val detail = if (isAr) state.detailAr.ifBlank { state.detailEn } else state.detailEn.ifBlank { state.detailAr }
-                val elapsedLabel = ActionToastClassifier.formatElapsed(state.elapsedMs)
+                val title = if (isAr) active.titleAr.ifBlank { active.titleEn } else active.titleEn.ifBlank { active.titleAr }
+                val detail = if (isAr) active.detailAr.ifBlank { active.detailEn } else active.detailEn.ifBlank { active.detailAr }
+                val elapsedLabel = ActionToastClassifier.formatElapsed(active.elapsedMs)
 
                 Surface(
                     modifier = Modifier
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
                         .fillMaxWidth()
                         .widthIn(max = 520.dp)
-                        .shadow(14.dp, RoundedCornerShape(22.dp), ambientColor = accent.copy(alpha = 0.25f), spotColor = accent.copy(alpha = 0.35f))
-                        .clip(RoundedCornerShape(22.dp))
-                        .clickable(enabled = state.phase != ActionToastPhase.LOADING) {
+                        .clickable(enabled = active.phase != ActionToastPhase.LOADING) {
                             onDismiss()
                         },
                     shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.97f),
-                    border = BorderStroke(1.2.dp, accent.copy(alpha = 0.62f))
+                    shadowElevation = 10.dp,
+                    tonalElevation = 6.dp,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.98f),
+                    border = BorderStroke(1.3.dp, accent.copy(alpha = 0.72f))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -165,7 +169,7 @@ fun ObsidianActionToastOverlay(
                                 contentAlignment = Alignment.Center
                             ) {
                                 AnimatedContent(
-                                    targetState = state.phase,
+                                    targetState = active.phase,
                                     transitionSpec = { fadeIn(tween(130)) togetherWith fadeOut(tween(90)) },
                                     label = "toast_glyph"
                                 ) { phase ->
@@ -208,13 +212,13 @@ fun ObsidianActionToastOverlay(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (detail.isNotBlank() || state.verifiedValue.isNotBlank()) {
+                                if (detail.isNotBlank() || active.verifiedValue.isNotBlank()) {
                                     Spacer(Modifier.height(1.dp))
                                     val sub = buildString {
                                         if (detail.isNotBlank()) append(detail)
-                                        if (state.verifiedValue.isNotBlank()) {
+                                        if (active.verifiedValue.isNotBlank()) {
                                             if (isNotEmpty()) append(" · ")
-                                            append(state.verifiedValue.take(28))
+                                            append(active.verifiedValue.take(28))
                                         }
                                     }
                                     Text(
@@ -231,14 +235,14 @@ fun ObsidianActionToastOverlay(
 
                             // Right Badge: Active ops count while loading OR real execution time on completion
                             when {
-                                state.phase == ActionToastPhase.LOADING -> {
+                                active.phase == ActionToastPhase.LOADING -> {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = ObsidianPalette.Cyan.copy(alpha = 0.16f)
                                     ) {
                                         Text(
-                                            text = if (state.pendingCount > 1) {
-                                                if (isAr) "${state.pendingCount} نشطة" else "${state.pendingCount} active"
+                                            text = if (active.pendingCount > 1) {
+                                                if (isAr) "${active.pendingCount} نشطة" else "${active.pendingCount} active"
                                             } else {
                                                 if (isAr) "تحقق…" else "LIVE"
                                             },
@@ -268,7 +272,7 @@ fun ObsidianActionToastOverlay(
                         }
 
                         // Sleek bottom progress bar while LOADING, solid subtle glow bar on completion
-                        if (state.phase == ActionToastPhase.LOADING) {
+                        if (active.phase == ActionToastPhase.LOADING) {
                             LinearProgressIndicator(
                                 modifier = Modifier
                                     .fillMaxWidth()
