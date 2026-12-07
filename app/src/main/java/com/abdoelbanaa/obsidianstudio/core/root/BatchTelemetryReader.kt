@@ -67,6 +67,8 @@ class BatchTelemetryReader {
             rd "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"; echo "busy=${'$'}V"
             rd "/sys/class/kgsl/kgsl-3d0/temp"; echo "temp=${'$'}V"
             rd "/sys/class/kgsl/kgsl-3d0/devfreq/governor"; echo "gov=${'$'}V"
+            rd "/sys/module/adreno_idler/parameters/adreno_idler_active"; echo "idler=${'$'}V"
+            rd "/sys/module/lpm_levels/parameters/sleep_disabled"; echo "lpm_dis=${'$'}V"
             echo "===MEM==="
             grep -E "^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree):" /proc/meminfo 2>/dev/null
             echo "===ZRAM==="
@@ -133,6 +135,12 @@ class BatchTelemetryReader {
         val gpuMap = parseKeyValues(sections["GPU"].orEmpty())
         val gpuMhz = gpuMap["mhz"]?.toIntOrNull()?.takeIf { it > 0 }
             ?: ((gpuMap["gpuclk"]?.toLongOrNull() ?: 0L) / 1_000_000L).toInt()
+        val idlerRaw = gpuMap["idler"].orEmpty().trim()
+        val lpmDisRaw = gpuMap["lpm_dis"].orEmpty().trim()
+        val adrenoIdlerSupported = idlerRaw.isNotEmpty()
+        val adrenoIdlerActive = adrenoIdlerSupported && KernelParsers.parseKernelBool(idlerRaw, false)
+        val lpmSupported = lpmDisRaw.isNotEmpty()
+        val lpmEnabled = lpmSupported && !KernelParsers.parseKernelBool(lpmDisRaw, true)
         val mem = KernelParsers.parseMemInfo(sections["MEM"].orEmpty())
         val zramMap = parseKeyValues(sections["ZRAM"].orEmpty())
         val zramMm = KernelParsers.parseZramMmStat(zramMap["mm"])
@@ -259,7 +267,11 @@ class BatchTelemetryReader {
             deepSleepPct = deepSleepPct,
             ksuActive = cachedKsu,
             susfsActive = cachedSusfs,
-            nomountActive = cachedNomount
+            nomountActive = cachedNomount,
+            adrenoIdlerSupported = adrenoIdlerSupported,
+            adrenoIdlerActive = adrenoIdlerActive,
+            lpmDeepSleepSupported = lpmSupported,
+            lpmDeepSleepEnabled = lpmEnabled
         )
     }
 

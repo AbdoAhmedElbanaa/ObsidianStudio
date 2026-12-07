@@ -110,7 +110,11 @@ data class HardwareSnapshot(
     val deepSleepPct: Float = 0f,
     val ksuActive: Boolean = false,
     val susfsActive: Boolean = false,
-    val nomountActive: Boolean = false
+    val nomountActive: Boolean = false,
+    val adrenoIdlerSupported: Boolean = false,
+    val adrenoIdlerActive: Boolean = false,
+    val lpmDeepSleepSupported: Boolean = false,
+    val lpmDeepSleepEnabled: Boolean = false
 )
 
 @Serializable
@@ -155,11 +159,24 @@ data class UclampGroupState(
 )
 
 @Serializable
+data class CpuIdleStateInfo(
+    val index: Int,
+    val name: String,
+    val desc: String,
+    val usageCount: Long,
+    val timeUs: Long
+)
+
+@Serializable
 data class CpuFullState(
     val clusters: List<CpuClusterState> = emptyList(),
     val coreOnline: Map<Int, Boolean> = emptyMap(),
     val cpuidleGov: String = "",
     val availableCpuidleGovs: List<String> = emptyList(),
+    val lpmSleepSupported: Boolean = false,
+    val lpmDeepSleepEnabled: Boolean = false,
+    val schedEnergyAware: Boolean = false,
+    val cpuidleStates: List<CpuIdleStateInfo> = emptyList(),
     val inputBoostSupported: Boolean = false,
     val inputBoostMs: Int = 0,
     val inputBoostFreq: String = "",
@@ -200,7 +217,7 @@ data class GpuDevfreqState(
     val numPwrlevels: Int = 0,
     val governor: String = "",
     val availableGovernors: List<String> = emptyList(),
-    val idleTimer: Int = 80,
+    val idleTimer: Int = 48,
     val pwrscale: Boolean = true,
     val throttling: Boolean = true,
     val busSplit: Boolean = true,
@@ -209,6 +226,11 @@ data class GpuDevfreqState(
     val forceRailOn: Boolean = false,
     val forceNoNap: Boolean = false,
     val resetCount: Int = 0,
+    val adrenoIdlerSupported: Boolean = false,
+    val adrenoIdlerActive: Boolean = false,
+    val adrenoIdlerDownDiff: Int = 20,
+    val adrenoIdlerIdleWait: Int = 20,
+    val adrenoIdlerWorkload: Long = 4000L,
     val devfreqBuses: List<DevfreqBusState> = emptyList()
 )
 
@@ -542,7 +564,14 @@ data class ObsidianIntegrityState(
     val printkLevel: String = "",
     val availableGovernors: List<String> = emptyList(),
     val deviceModel: String = "",
-    val socHardware: String = ""
+    val socHardware: String = "",
+    val easActive: Boolean = false,
+    val lpmDeepSleepActive: Boolean = false,
+    val adrenoIdlerActive: Boolean = false,
+    val lseAtomicsActive: Boolean = false,
+    val crc32CeActive: Boolean = false,
+    val rqStatsDisabled: Boolean = false,
+    val defaultIoScheduler: String = ""
 )
 
 @Serializable

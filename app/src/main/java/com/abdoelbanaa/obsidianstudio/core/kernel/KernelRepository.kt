@@ -89,6 +89,19 @@ class KernelRepository {
             [ -z "${'$'}V" ] && rd "${KernelPaths.CPUIDLE_GOV_RO}"
             echo "cpuidle_gov=${'$'}V"
             rd "${KernelPaths.CPUIDLE_AVAIL}"; echo "cpuidle_avail=${'$'}V"
+            echo "lpm_ok=$( [ -e ${KernelPaths.LPM_SLEEP_DISABLED} ] && echo 1 || echo 0 )"
+            rd "${KernelPaths.LPM_SLEEP_DISABLED}"; echo "lpm_dis=${'$'}V"
+            echo "===IDLESTATES==="
+            for st in ${KernelPaths.CPU0_CPUIDLE_DIR}/state*; do
+                [ -d "${'$'}st" ] || continue
+                sid="${'$'}{st##*/state}"
+                rd "${'$'}st/name"; sn="${'$'}V"
+                rd "${'$'}st/desc"; sd="${'$'}V"
+                rd "${'$'}st/usage"; su="${'$'}V"
+                rd "${'$'}st/time"; stm="${'$'}V"
+                echo "${'$'}sid|${'$'}sn|${'$'}sd|${'$'}{su:-0}|${'$'}{stm:-0}"
+            done
+            echo "===MISC2==="
             echo "boost_ok=$( [ -e ${KernelPaths.CPU_BOOST_MS} ] && echo 1 || echo 0 )"
             rd "${KernelPaths.CPU_BOOST_MS}"; echo "boost_ms=${'$'}V"
             rd "${KernelPaths.CPU_BOOST_FREQ}"; echo "boost_freq=${'$'}V"
@@ -213,7 +226,15 @@ class KernelRepository {
             coreOnline[c] = coreMap[c.toString()]?.trim() != "0"
         }
 
-        val misc = parseKv(sections["MISC"].orEmpty())
+        val misc = LinkedHashMap<String, String>().apply {
+            putAll(parseKv(sections["MISC"].orEmpty()))
+            putAll(parseKv(sections["MISC2"].orEmpty()))
+        }
+        val idleStates = KernelParsers.parseCpuIdleStates(sections["IDLESTATES"].orEmpty())
+        val kcfg = RootShell.readKernelConfigText()
+        val easActive = kcfg.contains("CONFIG_DEFAULT_USE_ENERGY_AWARE=y") && !kcfg.contains("CONFIG_SCHED_CASS=y")
+        val lpmSupported = misc["lpm_ok"] == "1"
+        val lpmEnabled = lpmSupported && !KernelParsers.parseKernelBool(misc["lpm_dis"], true)
         val stuneGroups = sections["STUNE"].orEmpty().mapNotNull { line ->
             val p = line.split('|')
             if (p.size < 3) return@mapNotNull null
@@ -245,6 +266,10 @@ class KernelRepository {
             coreOnline = coreOnline,
             cpuidleGov = misc["cpuidle_gov"].orEmpty(),
             availableCpuidleGovs = misc["cpuidle_avail"].orEmpty().split(Regex("\\s+")).filter { it.isNotBlank() },
+            lpmSleepSupported = lpmSupported,
+            lpmDeepSleepEnabled = lpmEnabled,
+            schedEnergyAware = easActive,
+            cpuidleStates = idleStates,
             inputBoostSupported = misc["boost_ok"] == "1",
             inputBoostMs = misc["boost_ms"]?.toIntOrNull() ?: 0,
             inputBoostFreq = misc["boost_freq"].orEmpty(),
@@ -339,6 +364,11 @@ class KernelRepository {
                 done
                 rd "$root/devfreq/governor"; echo "gov=${'$'}V"
                 rd "$root/devfreq/available_governors"; echo "avail_gov=${'$'}V"
+                echo "idler_ok=$( [ -e ${KernelPaths.ADRENO_IDLER_ACTIVE} ] && echo 1 || echo 0 )"
+                rd "${KernelPaths.ADRENO_IDLER_ACTIVE}"; echo "idler_active=${'$'}V"
+                rd "${KernelPaths.ADRENO_IDLER_DOWNDIFF}"; echo "idler_dd=${'$'}V"
+                rd "${KernelPaths.ADRENO_IDLER_IDLEWAIT}"; echo "idler_wait=${'$'}V"
+                rd "${KernelPaths.ADRENO_IDLER_WORKLOAD}"; echo "idler_wl=${'$'}V"
                 for z in /sys/class/thermal/thermal_zone*; do
                     [ -d "${'$'}z" ] || continue
                     rd "${'$'}z/type"
@@ -415,7 +445,7 @@ class KernelRepository {
             numPwrlevels = kv["num_pwrlevels"]?.toIntOrNull() ?: freqsMhz.size,
             governor = kv["gov"].orEmpty(),
             availableGovernors = availGovs,
-            idleTimer = kv["idle_timer"]?.toIntOrNull() ?: 80,
+            idleTimer = kv["idle_timer"]?.toIntOrNull() ?: 48,
             pwrscale = kv["pwrscale"]?.trim() != "0",
             throttling = kv["throttling"]?.trim() != "0",
             busSplit = kv["bus_split"]?.trim() != "0",
@@ -424,8 +454,28 @@ class KernelRepository {
             forceRailOn = kv["force_rail_on"]?.trim() == "1",
             forceNoNap = kv["force_no_nap"]?.trim() == "1",
             resetCount = kv["reset_count"]?.toIntOrNull() ?: 0,
+            adrenoIdlerSupported = kv["idler_ok"] == "1",
+            adrenoIdlerActive = KernelParsers.parseKernelBool(kv["idler_active"], false),
+            adrenoIdlerDownDiff = kv["idler_dd"]?.toIntOrNull() ?: 20,
+            adrenoIdlerIdleWait = kv["idler_wait"]?.toIntOrNull() ?: 20,
+            adrenoIdlerWorkload = kv["idler_wl"]?.toLongOrNull() ?: 4000L,
             devfreqBuses = buses
         )
+    }
+
+    suspend fun applyAdrenoIdlerPreset(
+        active: Boolean,
+        downDiff: Int = 20,
+        idleWait: Int = 20,
+        workload: Long = 4000L
+    ): Boolean = withContext(Dispatchers.IO) {
+        val knobs = linkedMapOf(
+            KernelPaths.ADRENO_IDLER_ACTIVE to if (active) "Y" else "N",
+            KernelPaths.ADRENO_IDLER_DOWNDIFF to downDiff.coerceIn(0, 99).toString(),
+            KernelPaths.ADRENO_IDLER_IDLEWAIT to idleWait.coerceIn(1, 99).toString(),
+            KernelPaths.ADRENO_IDLER_WORKLOAD to workload.coerceIn(100L, 15000L).toString()
+        )
+        RootShell.writeBatch(knobs, recordAudit = true).first > 0
     }
 
     // --- 3. Memory, ZRAM, MGLRU, PSI, VM (1 single roundtrip!) ---
@@ -438,6 +488,7 @@ class KernelRepository {
             "dirty_background_ratio",
             "dirty_expire_centisecs",
             "dirty_writeback_centisecs",
+            "stat_interval",
             "min_free_kbytes",
             "extra_free_kbytes",
             "watermark_scale_factor",
@@ -1168,6 +1219,40 @@ class KernelRepository {
         return false
     }
 
+    data class QuickBatteryGuardReading(
+        val pct: Int,
+        val tempC: Float,
+        val chargingSuspended: Boolean,
+        val valid: Boolean
+    )
+
+    /**
+     * Ultra-lightweight 4-node battery check for screen-off Charge Guard.
+     * Avoids spawning full CPU/GPU/thermal/network telemetry while device is in deep standby.
+     */
+    suspend fun readQuickBatteryForGuard(): QuickBatteryGuardReading = withContext(Dispatchers.IO) {
+        val script = """
+            rd() { V=""; [ -r "${'$'}1" ] && read -r V < "${'$'}1" 2>/dev/null; }
+            rd "${KernelPaths.BATTERY_ROOT}/capacity"; echo "cap=${'$'}V"
+            rd "${KernelPaths.BATTERY_ROOT}/temp"; echo "temp=${'$'}V"
+            rd "${KernelPaths.BATTERY_ROOT}/battery_charging_enabled"; echo "bce=${'$'}V"
+            rd "${KernelPaths.BATTERY_ROOT}/charging_enabled"; echo "ce=${'$'}V"
+            rd "${KernelPaths.BATTERY_ROOT}/input_suspend"; echo "susp=${'$'}V"
+        """.trimIndent()
+        val kv = parseKv(RootShell.execRoot(script).out)
+        val pct = kv["cap"]?.toIntOrNull() ?: -1
+        val tempC = KernelParsers.normalizeThermalTempC(kv["temp"]?.toLongOrNull())
+        val suspended = (kv["bce"]?.trim() == "0") ||
+            (kv["ce"]?.trim() == "0") ||
+            (kv["susp"]?.trim() == "1")
+        QuickBatteryGuardReading(
+            pct = pct.coerceIn(0, 100),
+            tempC = tempC,
+            chargingSuspended = suspended,
+            valid = pct in 0..100
+        )
+    }
+
     suspend fun setMaxChargeCurrentMa(ma: Int): Boolean {
         val ua = ma.coerceIn(300, 6000) * 1000
         return RootShell.writeNode(
@@ -1220,6 +1305,9 @@ class KernelRepository {
             rd "${KernelPaths.ENTROPY_AVAIL}"; echo "entropy=${'$'}V"
             rd "${KernelPaths.PRINTK}"; echo "printk=${'$'}V"
             rd "${KernelPaths.policyDir(0)}/scaling_available_governors"; echo "govs=${'$'}V"
+            rd "${KernelPaths.LPM_SLEEP_DISABLED}"; echo "lpm_dis=${'$'}V"
+            rd "${KernelPaths.ADRENO_IDLER_ACTIVE}"; echo "idler=${'$'}V"
+            rd "${KernelPaths.SDA_SCHEDULER}"; echo "sda_sched=${'$'}V"
             """.trimIndent()
         )
         val kv = parseKv(res.out)
@@ -1235,6 +1323,13 @@ class KernelRepository {
             if (susfsOut.isNotEmpty() || kcfg.contains("CONFIG_KSU_SUSFS=y")) "Enabled (${susfsOut.size} features)" else ""
         }
         val nomount = kcfg.contains("CONFIG_NOMOUNT=y")
+        val easActive = kcfg.contains("CONFIG_DEFAULT_USE_ENERGY_AWARE=y") && !kcfg.contains("CONFIG_SCHED_CASS=y")
+        val lpmActive = kv["lpm_dis"].orEmpty().trim().let { it.isNotEmpty() && !KernelParsers.parseKernelBool(it, true) }
+        val idlerActive = kv["idler"].orEmpty().trim().let { it.isNotEmpty() && KernelParsers.parseKernelBool(it, false) }
+        val lseActive = kcfg.contains("CONFIG_ARM64_LSE_ATOMICS=y")
+        val crc32CeActive = kcfg.contains("CONFIG_CRYPTO_CRC32_ARM64_CE=y")
+        val rqStatsOff = kcfg.isNotBlank() && !kcfg.contains("CONFIG_QCOM_RUN_QUEUE_STATS=y")
+        val (activeIoSched, _) = KernelParsers.parseBracketedList(kv["sda_sched"])
 
         ObsidianIntegrityState(
             kernelBanner = banner,
@@ -1251,7 +1346,14 @@ class KernelRepository {
             printkLevel = kv["printk"].orEmpty(),
             availableGovernors = kv["govs"].orEmpty().split(Regex("\\s+")).filter { it.isNotBlank() },
             deviceModel = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})",
-            socHardware = Build.HARDWARE
+            socHardware = Build.HARDWARE,
+            easActive = easActive,
+            lpmDeepSleepActive = lpmActive,
+            adrenoIdlerActive = idlerActive,
+            lseAtomicsActive = lseActive,
+            crc32CeActive = crc32CeActive,
+            rqStatsDisabled = rqStatsOff,
+            defaultIoScheduler = activeIoSched
         )
     }
 
@@ -1263,12 +1365,19 @@ class KernelRepository {
     suspend fun captureLiveKnobsSnapshot(): Map<String, String> = withContext(Dispatchers.IO) {
         val cpu = loadCpuFullState()
         val fixedPaths = listOf(
+            KernelPaths.LPM_SLEEP_DISABLED,
             "${KernelPaths.KGSL_ROOT}/devfreq/governor",
             "${KernelPaths.KGSL_ROOT}/min_clock_mhz",
             "${KernelPaths.KGSL_ROOT}/max_clock_mhz",
+            "${KernelPaths.KGSL_ROOT}/idle_timer",
+            KernelPaths.ADRENO_IDLER_ACTIVE,
+            KernelPaths.ADRENO_IDLER_DOWNDIFF,
+            KernelPaths.ADRENO_IDLER_IDLEWAIT,
+            KernelPaths.ADRENO_IDLER_WORKLOAD,
             "${KernelPaths.VM_ROOT}/swappiness",
             "${KernelPaths.VM_ROOT}/vfs_cache_pressure",
-            KernelPaths.MGLRU_ENABLED,
+            KernelPaths.VM_STAT_INTERVAL,
+            KernelPaths.VM_DIRTY_WRITEBACK,
             KernelPaths.TCP_CONG
         )
         val map = LinkedHashMap<String, String>()

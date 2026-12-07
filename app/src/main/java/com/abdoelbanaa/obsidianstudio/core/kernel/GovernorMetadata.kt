@@ -107,10 +107,10 @@ object GovernorMetadata {
         ),
         GovernorInfo(
             name = "schedutil",
-            titleEn = "Schedutil (Default)",
-            titleAr = "Schedutil — الافتراضي المتوازن",
-            summaryEn = "Default Linux scheduler-driven governor tightly coupled with PELT, SchedTune, and UCLAMP.",
-            summaryAr = "الحاكم الافتراضي المدمج مباشرة مع المجدول PELT وSchedTune وUCLAMP لاستقرار متوازن.",
+            titleEn = "Schedutil (BatteryPro Default)",
+            titleAr = "Schedutil — افتراضي BatteryPro (EAS)",
+            summaryEn = "EAS-coupled scheduler governor with asymmetric screen-aware headroom (+25% LITTLE, +18.75% BIG, +12.5% Screen-Off) and per-cluster rate limits.",
+            summaryAr = "الحاكم الافتراضي المدمج مع EAS بهامش غير متماثل متفاعل مع الشاشة (+25% صغير، +18.75% كبير، +12.5% عند إطفاء الشاشة) وضبط تردد لكل عنقود.",
             category = GovernorCategory.DAILY
         ),
         GovernorInfo(
@@ -167,15 +167,15 @@ object GovernorMetadata {
         // Shared Scheduler-Driven Parameters
         GovParamMeta(
             "up_rate_limit_us", "Up Rate Limit", "زمن الانتظار للصعود",
-            "Minimum interval before scaling frequency up (lower = snappier).",
-            "أقل فاصل زمني قبل رفع التردد (القيمة الأقل تعني استجابة أسرع).",
-            ParamKind.MICROSECONDS, "µs", 0, 100000
+            "Minimum interval before scaling frequency up (BatteryPro defaults: LITTLE 500µs, BIG 1000µs; kernel enforces >=500µs guard).",
+            "أقل فاصل زمني قبل رفع التردد (افتراضي BatteryPro: الصغير 500µs والكبير 1000µs مع حماية ضد القيمة 0).",
+            ParamKind.MICROSECONDS, "µs", 500, 100000
         ),
         GovParamMeta(
             "down_rate_limit_us", "Down Rate Limit", "زمن الانتظار للهبوط",
-            "Minimum interval before scaling frequency down (higher = smoother frames).",
-            "أقل فاصل زمني قبل خفض التردد (القيمة الأعلى تثبت الإطارات وتمنع التذبذب).",
-            ParamKind.MICROSECONDS, "µs", 0, 200000
+            "Minimum interval before scaling frequency down (BatteryPro defaults: LITTLE 4000µs, BIG 2000µs; kernel enforces >=2000µs guard).",
+            "أقل فاصل زمني قبل خفض التردد (افتراضي BatteryPro: الصغير 4000µs والكبير 2000µs لتقليل الهدر).",
+            ParamKind.MICROSECONDS, "µs", 2000, 200000
         ),
         GovParamMeta(
             "rate_limit_us", "Rate Limit", "معدل التحديث",

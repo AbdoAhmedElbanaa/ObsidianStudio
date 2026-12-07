@@ -1,5 +1,6 @@
 package com.abdoelbanaa.obsidianstudio.core.kernel
 
+import com.abdoelbanaa.obsidianstudio.core.model.CpuIdleStateInfo
 import com.abdoelbanaa.obsidianstudio.core.model.DmesgLine
 import com.abdoelbanaa.obsidianstudio.core.model.FreqResidency
 import com.abdoelbanaa.obsidianstudio.core.model.PsiMetric
@@ -382,6 +383,31 @@ object KernelParsers {
 
     fun gainToPercent(gain: Int): Int =
         ((clampGain(gain) * 100f) / 128f).roundToInt().coerceIn(0, 199)
+
+    fun parseKernelBool(raw: String?, default: Boolean = false): Boolean {
+        val clean = raw?.trim()?.lowercase().orEmpty()
+        if (clean.isEmpty()) return default
+        return when (clean) {
+            "y", "1", "true", "on", "yes" -> true
+            "n", "0", "false", "off", "no" -> false
+            else -> default
+        }
+    }
+
+    fun parseCpuIdleStates(lines: List<String>): List<CpuIdleStateInfo> {
+        return lines.mapNotNull { line ->
+            val p = line.split('|')
+            if (p.size < 5) return@mapNotNull null
+            val idx = p[0].trim().toIntOrNull() ?: return@mapNotNull null
+            CpuIdleStateInfo(
+                index = idx,
+                name = p[1].trim(),
+                desc = p[2].trim(),
+                usageCount = p[3].trim().toLongOrNull() ?: 0L,
+                timeUs = p[4].trim().toLongOrNull() ?: 0L
+            )
+        }.sortedBy { it.index }
+    }
 
     fun percentToGain(pct: Int): Int =
         ((pct.coerceIn(0, 199) * 128f) / 100f).roundToInt().coerceIn(0, 255)

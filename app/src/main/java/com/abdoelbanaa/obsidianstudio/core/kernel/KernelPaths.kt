@@ -7,6 +7,11 @@ object KernelPaths {
     const val CPUIDLE_GOV = "/sys/devices/system/cpu/cpuidle/current_governor"
     const val CPUIDLE_GOV_RO = "/sys/devices/system/cpu/cpuidle/current_governor_ro"
     const val CPUIDLE_AVAIL = "/sys/devices/system/cpu/cpuidle/available_governors"
+    const val CPU0_CPUIDLE_DIR = "/sys/devices/system/cpu/cpu0/cpuidle"
+
+    // QTI LPM Deep Sleep (C3 pc / C4 rail-pc / D4 cluster collapse)
+    const val LPM_PARAMS_DIR = "/sys/module/lpm_levels/parameters"
+    const val LPM_SLEEP_DISABLED = "$LPM_PARAMS_DIR/sleep_disabled"
 
     // CPU Boost & MSM Performance
     const val CPU_BOOST_DIR = "/sys/module/cpu_boost/parameters"
@@ -22,10 +27,15 @@ object KernelPaths {
     const val STUNE_ROOT = "/dev/stune"
     const val CPUCTL_ROOT = "/dev/cpuctl"
 
-    // GPU Adreno 618 KGSL
+    // GPU Adreno 618 KGSL & Adreno Idler (Obsidian BatteryPro)
     const val KGSL_ROOT = "/sys/class/kgsl/kgsl-3d0"
     const val KGSL_DEVFREQ = "$KGSL_ROOT/devfreq"
     const val DEVFREQ_ROOT = "/sys/class/devfreq"
+    const val ADRENO_IDLER_DIR = "/sys/module/adreno_idler/parameters"
+    const val ADRENO_IDLER_ACTIVE = "$ADRENO_IDLER_DIR/adreno_idler_active"
+    const val ADRENO_IDLER_DOWNDIFF = "$ADRENO_IDLER_DIR/adreno_idler_downdifferential"
+    const val ADRENO_IDLER_IDLEWAIT = "$ADRENO_IDLER_DIR/adreno_idler_idlewait"
+    const val ADRENO_IDLER_WORKLOAD = "$ADRENO_IDLER_DIR/adreno_idler_idleworkload"
 
     // Memory, ZRAM, MGLRU, PSI
     const val PROC_MEMINFO = "/proc/meminfo"
@@ -33,6 +43,8 @@ object KernelPaths {
     const val MGLRU_ENABLED = "/sys/kernel/mm/lru_gen/enabled"
     const val MGLRU_MIN_TTL = "/sys/kernel/mm/lru_gen/min_ttl_ms"
     const val VM_ROOT = "/proc/sys/vm"
+    const val VM_STAT_INTERVAL = "$VM_ROOT/stat_interval"
+    const val VM_DIRTY_WRITEBACK = "$VM_ROOT/dirty_writeback_centisecs"
     const val DROP_CACHES = "/proc/sys/vm/drop_caches"
     const val PSI_CPU = "/proc/pressure/cpu"
     const val PSI_MEM = "/proc/pressure/memory"
@@ -66,6 +78,7 @@ object KernelPaths {
 
     // Storage & F2FS
     val BLOCK_CANDIDATES = listOf("sda", "sde", "sdb", "sdc", "mmcblk0")
+    const val SDA_SCHEDULER = "/sys/block/sda/queue/scheduler"
     const val F2FS_ROOT = "/sys/fs/f2fs"
 
     // Battery & Power Supply
