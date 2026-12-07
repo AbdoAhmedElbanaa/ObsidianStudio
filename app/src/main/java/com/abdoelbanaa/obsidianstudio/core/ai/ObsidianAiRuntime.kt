@@ -19,6 +19,7 @@ import com.abdoelbanaa.obsidianstudio.core.data.ObsidianDatabase
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelParsers
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelPaths
 import com.abdoelbanaa.obsidianstudio.core.kernel.KernelRepository
+import com.abdoelbanaa.obsidianstudio.core.kernel.WakelockCatalog
 import com.abdoelbanaa.obsidianstudio.core.model.AppLanguage
 import com.abdoelbanaa.obsidianstudio.core.model.HardwareSnapshot
 import com.abdoelbanaa.obsidianstudio.core.model.VibrationConfig
@@ -708,7 +709,8 @@ class ObsidianAiRuntime(
                 val wantWlBoost = cfg.lowBatteryWakelockBoost || (inNight && cfg.nightWakelockBoost)
                 if (wantWlBoost) {
                     val safePreset = WakelockPowerPreset.BUILT_IN.firstOrNull { it.id == "batterypro_safe" }
-                    val effectiveRules = savedWl.blockedWakelocks.ifEmpty { safePreset?.blockedWakelocks.orEmpty() }
+                    val safeSaved = savedWl.blockedWakelocks.filterNot { WakelockCatalog.isWifiDataPathLock(it) }
+                    val effectiveRules = safeSaved.ifEmpty { safePreset?.blockedWakelocks.orEmpty() }
                     val powerSaverWlCfg = WakelockPowerConfig(
                         blockerEnabled = true,
                         strictSafety = true,

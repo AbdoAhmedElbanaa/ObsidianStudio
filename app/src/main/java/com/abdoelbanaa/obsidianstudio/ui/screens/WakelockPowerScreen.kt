@@ -149,6 +149,10 @@ fun WakelockPowerScreen(
     val activeNowCount = remember(wl.entries) { wl.entries.count { it.isActiveNow } }
     val blockedActiveCount = remember(wl.entries) { wl.entries.count { it.blocked } }
     val allRules = remember(wl.defaultRules, wl.customRules) { (wl.defaultRules + wl.customRules).distinct() }
+    val activeWifiDelayRules = remember(allRules, wl.blockerEnabled) {
+        if (!wl.blockerEnabled) emptyList()
+        else allRules.filter { WakelockCatalog.isWifiDataPathLock(it) }
+    }
 
     val kernelSynced = remember(wl, cfg) {
         if (!cfg.hasCustomSaved || !wl.loaded || wl.backend == WakelockBlockerBackend.NONE) true
@@ -383,6 +387,16 @@ fun WakelockPowerScreen(
                             } else {
                                 StatusPill(t("وضع خبير!", "Safety OFF!"), ObsidianPalette.Coral)
                             }
+                            if (activeWifiDelayRules.isEmpty() && cfg.dozePresetId == "stock") {
+                                Box(modifier = Modifier.clickable { vm.fixWifiAndWhatsappNow() }) {
+                                    StatusPill(t("Wi-Fi/واتساب فوري ✓", "Instant Wi-Fi ✓"), ObsidianPalette.Emerald)
+                                }
+                            } else {
+                                StatusPill(
+                                    t("تنبيه: ${activeWifiDelayRules.size} قفل شبكة!", "Warning: ${activeWifiDelayRules.size} net lock(s)"),
+                                    ObsidianPalette.Amber
+                                )
+                            }
                             if (cfg.hasCustomSaved) {
                                 StatusPill(
                                     text = if (kernelSynced) t("متزامن ✓", "Synced ✓") else t("انجراف — اضغط تطبيق", "Drifted"),
@@ -427,6 +441,52 @@ fun WakelockPowerScreen(
                                 accent = ObsidianPalette.Amethyst,
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                    }
+                }
+            }
+            // Instant Wi-Fi & WhatsApp Network Protection Card (auto-surfaces if any data-path lock or aggressive Doze is active)
+            if (activeWifiDelayRules.isNotEmpty() || cfg.dozePresetId != "stock") {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    color = ObsidianPalette.Amber.copy(alpha = 0.13f),
+                    border = BorderStroke(1.dp, ObsidianPalette.Amber.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = t(
+                                "تنبيه شبكة Wi-Fi وواتساب: توجد قواعد قد تؤخر استئناف الإنترنت!",
+                                "Wi-Fi & WhatsApp Notice: Active rules may delay internet resume!"
+                            ),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = ObsidianPalette.Amber
+                        )
+                        Text(
+                            text = if (activeWifiDelayRules.isNotEmpty()) {
+                                t(
+                                    "الأقفال المؤثرة على الشبكة: ${activeWifiDelayRules.joinToString(", ")}. اضغط للإصلاح الفوري مع إبقاء الحجب الآمن للبطارية واستثناء واتساب وتيليجرام.",
+                                    "Network-path locks blocked: ${activeWifiDelayRules.joinToString(", ")}. Tap to unblock them while keeping safe battery blockers & whitelisting WhatsApp/Telegram."
+                                )
+                            } else {
+                                t(
+                                    "إعدادات Doze المشددة (${cfg.dozePresetId}) قد تقطع إنترنت واتساب عند الخروج منه. اضغط لاستعادة Doze المتوازن واستثناء تطبيقات المراسلة.",
+                                    "Custom aggressive Doze (${cfg.dozePresetId}) may delay WhatsApp background internet. Tap to restore Stock Doze & whitelist messaging apps."
+                                )
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = { vm.fixWifiAndWhatsappNow() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(t("إصلاح Wi-Fi والواتساب الآن (بضغطة واحدة)", "Fix Wi-Fi & WhatsApp Now (1-Tap)"))
                         }
                     }
                 }

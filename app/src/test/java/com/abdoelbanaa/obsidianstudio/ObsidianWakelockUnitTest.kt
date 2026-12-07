@@ -57,21 +57,26 @@ class ObsidianWakelockUnitTest {
             assertEquals("Expected CRITICAL risk for '$name'", WakelockRisk.CRITICAL, WakelockCatalog.describe(name).risk)
         }
 
-        // Known safe standby noise sources must NOT be locked by strict_safety
+        // Known pure background-noise locks must stay SAFE and never trip strict_safety or Wi-Fi data-path warnings
         val safeLocks = listOf(
-            "qcom_rx_wakelock",
             "wlan_extscan_wl",
             "wlan_pno_wl",
-            "wlan_wow_wl",
-            "pmo_wow_wl",
-            "wlan_ipa",
-            "NETLINK",
+            "wlan_tdls",
             "hal_bluetooth_lock",
             "DIAG_WS"
         )
         for (name in safeLocks) {
             assertFalse("Unexpected critical flag on '$name'", WakelockCatalog.isKernelProtectedCritical(name))
+            assertFalse("Pure standby noise '$name' should not be flagged as Wi-Fi data path", WakelockCatalog.isWifiDataPathLock(name))
             assertEquals(WakelockRisk.SAFE, WakelockCatalog.describe(name).risk)
+        }
+
+        // Active Wi-Fi / Netlink / IPA data-path locks must be flagged as MODERATE + Wi-Fi data-path (not critical)
+        val wifiDataLocks = listOf("qcom_rx_wakelock", "wlan_wow_wl", "pmo_wow_wl", "wlan_ipa", "NETLINK", "IPA_WS")
+        for (name in wifiDataLocks) {
+            assertFalse("Unexpected critical flag on '$name'", WakelockCatalog.isKernelProtectedCritical(name))
+            assertTrue("Expected Wi-Fi data-path warning on '$name'", WakelockCatalog.isWifiDataPathLock(name))
+            assertEquals(WakelockRisk.MODERATE, WakelockCatalog.describe(name).risk)
         }
 
         // Prefix wildcards must NEVER bypass strict_safety on concrete critical sources
@@ -98,6 +103,12 @@ class ObsidianWakelockUnitTest {
                 )
             }
         }
+        // BatteryPro Safe must NEVER block Wi-Fi/Netlink/IPA data-path locks or override stock Doze
+        val safePreset = WakelockPowerPreset.BUILT_IN.first { it.id == "batterypro_safe" }
+        assertTrue(safePreset.blockedWakelocks.none { WakelockCatalog.isWifiDataPathLock(it) })
+        assertEquals("stock", safePreset.dozePresetId)
+        assertTrue(safePreset.customDozeConstants.isEmpty())
+        assertTrue("com.whatsapp" in WakelockCatalog.INSTANT_MESSAGING_PACKAGES)
     }
 
     @Test

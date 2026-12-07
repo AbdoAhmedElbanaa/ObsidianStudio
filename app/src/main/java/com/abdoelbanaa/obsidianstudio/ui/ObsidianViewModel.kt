@@ -398,6 +398,24 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /**
+     * Ultra-fast (~12ms) verification sync after single wakelock/power writes
+     * so rapid user clicks never queue behind a full wakeup-source scan.
+     */
+    private fun scheduleWakelockQuickSync(delayMs: Long = 50L) = scheduleRefresh("wakelock_quick", delayMs) {
+        val current = _wakelockState.value
+        val fresh = if (current.loaded) repo.loadWakelockBlockerQuickState(current) else repo.loadWakelockStudioState()
+        _wakelockState.value = fresh
+        app.updateSnapshotOptimistic { s ->
+            s.copy(
+                wakelockBlockerSupported = fresh.backend != WakelockBlockerBackend.NONE,
+                wakelockBlockerEnabled = fresh.blockerEnabled,
+                wakelockBlockedRulesCount = fresh.activeRulesCount,
+                wakelockTotalBlockedEvents = fresh.totalBlockedEvents
+            )
+        }
+    }
+
     private fun scheduleAndroidPowerRefresh(delayMs: Long = 90L) = scheduleRefresh("android_power", delayMs) {
         _wakelockBusy.value = true
         try {
@@ -2110,8 +2128,35 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     // --- Wakelock & Full Power Control Studio (FastChargePro-Safe, Persistent!) ---
 
     private suspend fun reconcileSavedWakelockIfNeeded() {
-        val saved = prefs.wakelockConfig.value
-        if (!saved.hasCustomSaved || !saved.autoReapplyOnDrift) return
+        var saved = prefs.wakelockConfig.value
+        if (!saved.hasCustomSaved) return
+
+        // Auto-migrate legacy `batterypro_safe` configs that blocked Wi-Fi RX/WoW/IPA/NETLINK
+        // or set aggressive quick_balanced Doze (which caused WhatsApp/Wi-Fi resume delays).
+        if (saved.activePresetId == "batterypro_safe" &&
+            (saved.blockedWakelocks.any { WakelockCatalog.isWifiDataPathLock(it) } || saved.dozePresetId != "stock")
+        ) {
+            val safePreset = WakelockPowerPreset.BUILT_IN.firstOrNull { it.id == "batterypro_safe" }
+            if (safePreset != null) {
+                saved = prefs.updateWakelockConfig { cur ->
+                    cur.copy(
+                        blockedWakelocks = safePreset.blockedWakelocks,
+                        dozePresetId = "stock",
+                        customDozeConstants = "",
+                        savedAtMs = System.currentTimeMillis()
+                    )
+                }
+                repo.applyFullWakelockPowerConfig(
+                    config = saved,
+                    includeDoze = true,
+                    includeAppRules = false,
+                    recordAudit = true
+                )
+                return
+            }
+        }
+
+        if (!saved.autoReapplyOnDrift) return
         val synced = repo.isWakelockConfigSyncedWithKernel(saved)
         if (!synced) {
             repo.applyFullWakelockPowerConfig(
@@ -2219,11 +2264,9 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         ) {
-            if (live.backend == WakelockBlockerBackend.OBSIDIAN_V2 && block && !live.blockerEnabled) {
-                repo.setWakelockBlockerEnabled(true)
-            }
-            val ok = repo.writeWakelockBlockerList(nextRules, strictSafety = strict)
-            scheduleWakelockRefresh(if (ok) 90L else 0L)
+            val needEnable = if (live.backend == WakelockBlockerBackend.OBSIDIAN_V2 && block && !live.blockerEnabled) true else null
+            val ok = repo.writeWakelockBlockerAtomic(nextRules, strictSafety = strict, enableNow = needEnable)
+            scheduleWakelockQuickSync(if (ok) 50L else 0L)
             when {
                 ok && block -> ActionOutcome(
                     phase = ActionToastPhase.SUCCESS,
@@ -2304,11 +2347,9 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                 persistWakelockChange { it.copy(blockerEnabled = true, blockedWakelocks = next) }
             }
         ) {
-            if (live.backend == WakelockBlockerBackend.OBSIDIAN_V2 && !live.blockerEnabled) {
-                repo.setWakelockBlockerEnabled(true)
-            }
-            val ok = repo.writeWakelockBlockerList(next, strictSafety = strict)
-            scheduleWakelockRefresh(if (ok) 90L else 0L)
+            val needEnable = if (live.backend == WakelockBlockerBackend.OBSIDIAN_V2 && !live.blockerEnabled) true else null
+            val ok = repo.writeWakelockBlockerAtomic(next, strictSafety = strict, enableNow = needEnable)
+            scheduleWakelockQuickSync(if (ok) 50L else 0L)
             if (ok) {
                 ActionOutcome(
                     phase = ActionToastPhase.SUCCESS,
@@ -2351,8 +2392,8 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                 persistWakelockChange { it.copy(blockedWakelocks = next) }
             }
         ) {
-            val ok = repo.writeWakelockBlockerList(next, strictSafety = live.strictSafety)
-            scheduleWakelockRefresh(if (ok) 90L else 0L)
+            val ok = repo.writeWakelockBlockerAtomic(next, strictSafety = live.strictSafety)
+            scheduleWakelockQuickSync(if (ok) 50L else 0L)
             if (ok) {
                 ActionOutcome(
                     phase = ActionToastPhase.SUCCESS,
@@ -2385,13 +2426,13 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         ) {
             val ok = when (backend) {
                 WakelockBlockerBackend.OBSIDIAN_V2 -> repo.setWakelockBlockerEnabled(enabled)
-                WakelockBlockerBackend.BOEFFLA_CLASSIC -> repo.writeWakelockBlockerList(
+                WakelockBlockerBackend.BOEFFLA_CLASSIC -> repo.writeWakelockBlockerAtomic(
                     if (enabled) saved.blockedWakelocks else emptyList(),
                     strictSafety = saved.strictSafety
                 )
                 WakelockBlockerBackend.NONE -> false
             }
-            scheduleWakelockRefresh(if (ok) 90L else 0L)
+            scheduleWakelockQuickSync(if (ok) 50L else 0L)
             if (ok) {
                 ActionOutcome(
                     phase = ActionToastPhase.SUCCESS,
@@ -2420,7 +2461,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         }
     ) {
         val ok = repo.setWakelockStrictSafety(enabled)
-        scheduleWakelockRefresh(if (ok) 90L else 0L)
+        scheduleWakelockQuickSync(if (ok) 50L else 0L)
         if (ok) {
             ActionOutcome(
                 phase = if (enabled) ActionToastPhase.SUCCESS else ActionToastPhase.WARNING,
@@ -2449,7 +2490,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         }
     ) {
         val ok = repo.setWakelockDebugLogging(enabled)
-        scheduleWakelockRefresh(if (ok) 90L else 0L)
+        scheduleWakelockQuickSync(if (ok) 50L else 0L)
         if (ok) {
             ActionOutcome(
                 phase = ActionToastPhase.SUCCESS,
@@ -2656,7 +2697,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             }
         ) {
             val ok = RootShell.writeNode(path, value, label = label)
-            scheduleWakelockRefresh(if (ok) 90L else 0L)
+            scheduleWakelockQuickSync(if (ok) 50L else 0L)
             if (!ok) {
                 if (path == KernelPaths.LPM_SLEEP_DISABLED || path == KernelPaths.ADRENO_IDLER_ACTIVE) {
                     scheduleSnapshotRefresh(0L)
@@ -2703,7 +2744,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             }
         ) {
             val ok = RootShell.writeNode(path, value, label = label)
-            scheduleWakelockRefresh(if (ok) 90L else 0L)
+            scheduleWakelockQuickSync(if (ok) 50L else 0L)
             if (ok) {
                 ActionOutcome(
                     phase = ActionToastPhase.SUCCESS,
@@ -2785,7 +2826,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                     includeAppRules = false,
                     recordAudit = true
                 )
-                scheduleWakelockRefresh(if (res.ok) 90L else 0L)
+                scheduleWakelockQuickSync(if (res.ok) 50L else 0L)
                 if (_androidPowerState.value.loaded) {
                     scheduleAndroidPowerRefresh(if (res.ok) 120L else 0L)
                 }
@@ -2825,7 +2866,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                 includeAppRules = saved.appPowerRules.isNotEmpty(),
                 recordAudit = true
             )
-            scheduleWakelockRefresh(if (res.ok) 90L else 0L)
+            scheduleWakelockQuickSync(if (res.ok) 50L else 0L)
             if (res.ok) {
                 ActionOutcome(
                     phase = ActionToastPhase.SUCCESS,
@@ -2844,6 +2885,73 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             }
         } finally {
             _wakelockBusy.value = false
+        }
+    }
+
+    fun fixWifiAndWhatsappNow() {
+        val live = _wakelockState.value
+        val curRules = if (live.loaded && live.backend != WakelockBlockerBackend.NONE) {
+            live.customRules
+        } else {
+            prefs.wakelockConfig.value.blockedWakelocks
+        }
+        val cleaned = curRules.filterNot { WakelockCatalog.isWifiDataPathLock(it) }
+        val safeFallback = WakelockPowerPreset.BUILT_IN.firstOrNull { it.id == "batterypro_safe" }?.blockedWakelocks.orEmpty()
+        val finalRules = cleaned.ifEmpty { safeFallback }
+        val strict = if (live.loaded) live.strictSafety else true
+        val keepEnabled = finalRules.isNotEmpty()
+
+        runAction(
+            loadingAr = "جاري إصلاح اتصال Wi-Fi والواتساب وفك أقفال الشبكة…",
+            loadingEn = "Fixing Wi-Fi & WhatsApp instant internet…",
+            optimistic = {
+                _wakelockState.update { st ->
+                    val allRules = (st.defaultRules + finalRules).distinct()
+                    st.copy(
+                        blockerEnabled = keepEnabled,
+                        customRules = finalRules,
+                        activeRulesCount = allRules.size,
+                        entries = st.entries.map { e ->
+                            e.copy(blocked = keepEnabled && KernelParsers.matchesAnyWakelockRule(e.name, allRules, strict))
+                        }
+                    )
+                }
+                persistWakelockChange(presetId = "batterypro_safe") {
+                    it.copy(
+                        blockerEnabled = keepEnabled,
+                        strictSafety = strict,
+                        blockedWakelocks = finalRules,
+                        dozePresetId = "stock",
+                        customDozeConstants = ""
+                    )
+                }
+            }
+        ) {
+            val (ok, msgFixed) = repo.applyInstantWifiWhatsappFix(
+                cleanedRules = finalRules,
+                strictSafety = strict,
+                keepBlockerEnabled = keepEnabled
+            )
+            scheduleWakelockQuickSync(50L)
+            if (_androidPowerState.value.loaded) scheduleAndroidPowerRefresh(120L)
+            if (ok) {
+                ActionOutcome(
+                    phase = ActionToastPhase.SUCCESS,
+                    titleAr = "تم إصلاح Wi-Fi والواتساب بنجاح",
+                    titleEn = "Wi-Fi & WhatsApp fixed",
+                    detailAr = "تم فتح مسار الشبكة وDoze واستثناء $msgFixed تطبيق مراسلة",
+                    detailEn = "Unblocked Wi-Fi data path, stock Doze & whitelisted $msgFixed messaging apps",
+                    verifiedValue = "${finalRules.size} safe rules"
+                )
+            } else {
+                ActionOutcome(
+                    phase = ActionToastPhase.WARNING,
+                    titleAr = "تم الحفظ محلياً",
+                    titleEn = "Saved locally",
+                    detailAr = "تحقق من صلاحية الروت في KazeSU",
+                    detailEn = "Check KazeSU root grant"
+                )
+            }
         }
     }
 

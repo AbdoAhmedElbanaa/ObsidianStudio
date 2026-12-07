@@ -1338,30 +1338,44 @@ class KernelRepository {
     }
 
     suspend fun loadTopWakelocks(limit: Int = 25): List<WakelockEntry> = withContext(Dispatchers.IO) {
+        // Fast path (~8ms): single kernel seq_read of /sys/kernel/debug/wakeup_sources
         val res = RootShell.execBest(
             """
-            rd() { V=""; [ -r "${'$'}1" ] && read -r V < "${'$'}1" 2>/dev/null; }
-            echo "===CLASS==="
-            for w in ${KernelPaths.WAKEUP_CLASS_DIR}/wakeup*; do
-                [ -d "${'$'}w" ] || continue
-                rd "${'$'}w/name"; n="${'$'}V"
-                [ -z "${'$'}n" ] && continue
-                rd "${'$'}w/active_count"; ac="${'$'}V"
-                rd "${'$'}w/event_count"; ec="${'$'}V"
-                rd "${'$'}w/wakeup_count"; wc="${'$'}V"
-                rd "${'$'}w/expire_count"; xc="${'$'}V"
-                rd "${'$'}w/active_time_ms"; at="${'$'}V"
-                rd "${'$'}w/total_time_ms"; tt="${'$'}V"
-                rd "${'$'}w/max_time_ms"; mt="${'$'}V"
-                rd "${'$'}w/last_change_ms"; lc="${'$'}V"
-                rd "${'$'}w/prevent_suspend_time_ms"; ps="${'$'}V"
-                rd "${'$'}w/blocked"; bk="${'$'}V"
-                rd "${'$'}w/blocked_count"; bc="${'$'}V"
-                echo "${'$'}n|${'$'}{ac:-0}|${'$'}{ec:-0}|${'$'}{wc:-0}|${'$'}{xc:-0}|${'$'}{at:-0}|${'$'}{tt:-0}|${'$'}{mt:-0}|${'$'}{lc:-0}|${'$'}{ps:-0}|${'$'}bk|${'$'}{bc:-0}"
-            done
+            if [ -r "${KernelPaths.WAKEUP_SOURCES}" ]; then
+                echo "===DBG==="
+                cat "${KernelPaths.WAKEUP_SOURCES}" 2>/dev/null
+            else
+                rd() { V=""; [ -r "${'$'}1" ] && read -r V < "${'$'}1" 2>/dev/null; }
+                echo "===CLASS==="
+                for w in ${KernelPaths.WAKEUP_CLASS_DIR}/wakeup*; do
+                    [ -d "${'$'}w" ] || continue
+                    rd "${'$'}w/total_time_ms"; tt="${'$'}V"
+                    rd "${'$'}w/prevent_suspend_time_ms"; ps="${'$'}V"
+                    rd "${'$'}w/blocked_count"; bc="${'$'}V"
+                    case "${'$'}tt|${'$'}ps|${'$'}bc" in
+                        "0|0|0"|"0|0|"|"|0|0"|"||") continue ;;
+                    esac
+                    rd "${'$'}w/name"; n="${'$'}V"
+                    [ -z "${'$'}n" ] && continue
+                    rd "${'$'}w/active_count"; ac="${'$'}V"
+                    rd "${'$'}w/event_count"; ec="${'$'}V"
+                    rd "${'$'}w/wakeup_count"; wc="${'$'}V"
+                    rd "${'$'}w/expire_count"; xc="${'$'}V"
+                    rd "${'$'}w/active_time_ms"; at="${'$'}V"
+                    rd "${'$'}w/max_time_ms"; mt="${'$'}V"
+                    rd "${'$'}w/last_change_ms"; lc="${'$'}V"
+                    rd "${'$'}w/blocked"; bk="${'$'}V"
+                    echo "${'$'}n|${'$'}{ac:-0}|${'$'}{ec:-0}|${'$'}{wc:-0}|${'$'}{xc:-0}|${'$'}{at:-0}|${'$'}{tt:-0}|${'$'}{mt:-0}|${'$'}{lc:-0}|${'$'}{ps:-0}|${'$'}bk|${'$'}{bc:-0}"
+                done
+            fi
             """.trimIndent()
         )
-        val classLines = splitSections(res.out)["CLASS"].orEmpty()
+        val sections = splitSections(res.out)
+        val dbgLines = sections["DBG"].orEmpty()
+        if (dbgLines.isNotEmpty()) {
+            return@withContext KernelParsers.parseWakeupSources(dbgLines, limit = limit)
+        }
+        val classLines = sections["CLASS"].orEmpty()
         if (classLines.isNotEmpty()) {
             return@withContext KernelParsers.parseWakeupClassLines(classLines)
                 .filter { it.totalTimeMs > 0L || it.preventSuspendTimeMs > 0L || it.activeTimeMs > 0L || it.blockedCount > 0L }
@@ -1371,40 +1385,43 @@ class KernelRepository {
                 )
                 .take(limit)
         }
-        val dbgLines = RootShell.readFile(KernelPaths.WAKEUP_SOURCES)?.lines().orEmpty()
-        if (dbgLines.isNotEmpty()) {
-            return@withContext KernelParsers.parseWakeupSources(dbgLines, limit = limit)
-        }
         emptyList()
     }
 
     /**
-     * Loads the complete Wakelock & Kernel Power Studio state in ONE batched root roundtrip
-     * using POSIX `read -r` builtins (zero per-node `cat` forks).
+     * Loads the complete Wakelock & Kernel Power Studio state in ONE ultra-fast root roundtrip (~30–60ms).
+     * Prefers single-syscall `cat /sys/kernel/debug/wakeup_sources` (~8ms) + C-speed `grep` for non-zero
+     * blocked_count counters (avoiding 4,200+ slow mksh sysfs opens under /sys/class/wakeup/wakeup*).
      */
     suspend fun loadWakelockStudioState(): WakelockStudioState = withContext(Dispatchers.IO) {
         val bDir = KernelPaths.BOEFFLA_WL_DIR
         val script = """
             rd() { V=""; [ -r "${'$'}1" ] && read -r V < "${'$'}1" 2>/dev/null; }
             echo "===BLOCKER==="
-            echo "dir_ok=$( [ -d "$bDir" ] && echo 1 || echo 0 )"
-            echo "has_stats=$( [ -e "$bDir/stats" ] && echo 1 || echo 0 )"
-            echo "has_enabled=$( [ -e "$bDir/enabled" ] && echo 1 || echo 0 )"
-            echo "has_safety=$( [ -e "$bDir/strict_safety" ] && echo 1 || echo 0 )"
-            rd "$bDir/version"; echo "version=${'$'}V"
-            rd "$bDir/enabled"; echo "enabled=${'$'}V"
-            rd "$bDir/strict_safety"; echo "strict_safety=${'$'}V"
-            rd "$bDir/debug"; echo "debug=${'$'}V"
-            rd "$bDir/wakelock_blocker"; echo "custom=${'$'}V"
-            rd "$bDir/wakelock_blocker_default"; echo "default=${'$'}V"
-            echo "===BSTATS==="
-            [ -r "$bDir/stats" ] && cat "$bDir/stats" 2>/dev/null
+            if [ -d "$bDir" ]; then
+                echo "dir_ok=1"
+                echo "has_stats=$( [ -e "$bDir/stats" ] && echo 1 || echo 0 )"
+                echo "has_enabled=$( [ -e "$bDir/enabled" ] && echo 1 || echo 0 )"
+                echo "has_safety=$( [ -e "$bDir/strict_safety" ] && echo 1 || echo 0 )"
+                rd "$bDir/version"; echo "version=${'$'}V"
+                rd "$bDir/enabled"; echo "enabled=${'$'}V"
+                rd "$bDir/strict_safety"; echo "strict_safety=${'$'}V"
+                rd "$bDir/debug"; echo "debug=${'$'}V"
+                rd "$bDir/wakelock_blocker"; echo "custom=${'$'}V"
+                rd "$bDir/wakelock_blocker_default"; echo "default=${'$'}V"
+                echo "===BSTATS==="
+                [ -r "$bDir/stats" ] && cat "$bDir/stats" 2>/dev/null
+            else
+                echo "dir_ok=0"
+            fi
             echo "===USPACE==="
             [ -r "${KernelPaths.SYS_POWER_WAKE_LOCK}" ] && cat "${KernelPaths.SYS_POWER_WAKE_LOCK}" 2>/dev/null
             echo "===REASON==="
-            echo "reason_ok=$( [ -r "${KernelPaths.LAST_RESUME_REASON}" ] && echo 1 || echo 0 )"
             if [ -r "${KernelPaths.LAST_RESUME_REASON}" ]; then
+                echo "reason_ok=1"
                 echo "reason=$(tr '\n' '; ' < "${KernelPaths.LAST_RESUME_REASON}" 2>/dev/null | sed 's/; *${'$'}//')"
+            else
+                echo "reason_ok=0"
             fi
             rd "${KernelPaths.LAST_SUSPEND_TIME}"; echo "stime=${'$'}V"
             echo "===POWER==="
@@ -1437,29 +1454,39 @@ class KernelRepository {
                 rd "${'$'}st/time"; stm="${'$'}V"
                 echo "${'$'}sid|${'$'}sn|${'$'}sd|${'$'}{su:-0}|${'$'}{stm:-0}"
             done
-            echo "===WAKEUP_CLASS==="
-            cnt=0
-            for w in ${KernelPaths.WAKEUP_CLASS_DIR}/wakeup*; do
-                [ -d "${'$'}w" ] || continue
-                rd "${'$'}w/name"; n="${'$'}V"
-                [ -z "${'$'}n" ] && continue
-                rd "${'$'}w/active_count"; ac="${'$'}V"
-                rd "${'$'}w/event_count"; ec="${'$'}V"
-                rd "${'$'}w/wakeup_count"; wc="${'$'}V"
-                rd "${'$'}w/expire_count"; xc="${'$'}V"
-                rd "${'$'}w/active_time_ms"; at="${'$'}V"
-                rd "${'$'}w/total_time_ms"; tt="${'$'}V"
-                rd "${'$'}w/max_time_ms"; mt="${'$'}V"
-                rd "${'$'}w/last_change_ms"; lc="${'$'}V"
-                rd "${'$'}w/prevent_suspend_time_ms"; ps="${'$'}V"
-                rd "${'$'}w/blocked"; bk="${'$'}V"
-                rd "${'$'}w/blocked_count"; bc="${'$'}V"
-                echo "${'$'}n|${'$'}{ac:-0}|${'$'}{ec:-0}|${'$'}{wc:-0}|${'$'}{xc:-0}|${'$'}{at:-0}|${'$'}{tt:-0}|${'$'}{mt:-0}|${'$'}{lc:-0}|${'$'}{ps:-0}|${'$'}bk|${'$'}{bc:-0}"
-                cnt=$((cnt + 1))
-            done
-            if [ "${'$'}cnt" -eq 0 ] && [ -r "${KernelPaths.WAKEUP_SOURCES}" ]; then
+            if [ -r "${KernelPaths.WAKEUP_SOURCES}" ]; then
                 echo "===WAKEUP_DBG==="
                 cat "${KernelPaths.WAKEUP_SOURCES}" 2>/dev/null
+                if [ -d "${KernelPaths.WAKEUP_CLASS_DIR}" ] && [ -r "$bDir/stats" ]; then
+                    echo "===BLOCKED_COUNTS==="
+                    grep -H '[^0]' ${KernelPaths.WAKEUP_CLASS_DIR}/wakeup*/blocked_count 2>/dev/null | while IFS=: read -r bcpath bccnt; do
+                        wdir="${'$'}{bcpath%/blocked_count}"
+                        rd "${'$'}wdir/name"
+                        [ -n "${'$'}V" ] && echo "${'$'}V|${'$'}bccnt"
+                    done
+                fi
+            elif [ -d "${KernelPaths.WAKEUP_CLASS_DIR}" ]; then
+                echo "===WAKEUP_CLASS==="
+                for w in ${KernelPaths.WAKEUP_CLASS_DIR}/wakeup*; do
+                    [ -d "${'$'}w" ] || continue
+                    rd "${'$'}w/total_time_ms"; tt="${'$'}V"
+                    rd "${'$'}w/active_count"; ac="${'$'}V"
+                    rd "${'$'}w/blocked"; bk="${'$'}V"
+                    rd "${'$'}w/blocked_count"; bc="${'$'}V"
+                    case "${'$'}tt|${'$'}ac|${'$'}bk|${'$'}bc" in
+                        "0|0|0|0"|"0|0||0"|"0|0||"|"0|0|0|") continue ;;
+                    esac
+                    rd "${'$'}w/name"; n="${'$'}V"
+                    [ -z "${'$'}n" ] && continue
+                    rd "${'$'}w/event_count"; ec="${'$'}V"
+                    rd "${'$'}w/wakeup_count"; wc="${'$'}V"
+                    rd "${'$'}w/expire_count"; xc="${'$'}V"
+                    rd "${'$'}w/active_time_ms"; at="${'$'}V"
+                    rd "${'$'}w/max_time_ms"; mt="${'$'}V"
+                    rd "${'$'}w/last_change_ms"; lc="${'$'}V"
+                    rd "${'$'}w/prevent_suspend_time_ms"; ps="${'$'}V"
+                    echo "${'$'}n|${'$'}{ac:-0}|${'$'}{ec:-0}|${'$'}{wc:-0}|${'$'}{xc:-0}|${'$'}{at:-0}|${'$'}{tt:-0}|${'$'}{mt:-0}|${'$'}{lc:-0}|${'$'}{ps:-0}|${'$'}bk|${'$'}{bc:-0}"
+                done
             fi
         """.trimIndent()
 
@@ -1495,9 +1522,46 @@ class KernelRepository {
             .distinct()
         val uspaceSet = uspaceLocks.toSet()
 
-        val classLines = sections["WAKEUP_CLASS"].orEmpty()
+        val blockedCountsByName = HashMap<String, Long>()
+        for (line in sections["BLOCKED_COUNTS"].orEmpty()) {
+            val idx = line.lastIndexOf('|')
+            if (idx > 0) {
+                val nm = line.substring(0, idx).trim()
+                val cnt = line.substring(idx + 1).trim().toLongOrNull() ?: 0L
+                if (nm.isNotEmpty() && cnt > 0L) {
+                    blockedCountsByName[nm] = (blockedCountsByName[nm] ?: 0L) + cnt
+                }
+            }
+        }
+
         val dbgLines = sections["WAKEUP_DBG"].orEmpty()
+        val classLines = sections["WAKEUP_CLASS"].orEmpty()
         val (dataSource, entries) = when {
+            dbgLines.isNotEmpty() -> {
+                val parsed = KernelParsers.parseWakeupSources(dbgLines, limit = 400).map { e ->
+                    e.copy(
+                        isUserspace = e.name in uspaceSet,
+                        blocked = blockerEnabled && KernelParsers.matchesAnyWakelockRule(e.name, allRules, strictSafety),
+                        blockedCount = blockedCountsByName[e.name] ?: e.blockedCount
+                    )
+                }.toMutableList()
+                val seenNames = parsed.mapTo(HashSet()) { it.name }
+                for ((nm, bc) in blockedCountsByName) {
+                    if (nm !in seenNames) {
+                        parsed.add(
+                            WakelockEntry(
+                                name = nm,
+                                activeCount = 0L,
+                                totalTimeMs = 0L,
+                                blocked = blockerEnabled && KernelParsers.matchesAnyWakelockRule(nm, allRules, strictSafety),
+                                blockedCount = bc,
+                                isUserspace = nm in uspaceSet
+                            )
+                        )
+                    }
+                }
+                "/sys/kernel/debug/wakeup_sources" to parsed
+            }
             classLines.isNotEmpty() -> "/sys/class/wakeup" to KernelParsers.parseWakeupClassLines(
                 lines = classLines,
                 userspaceLocks = uspaceSet,
@@ -1505,12 +1569,6 @@ class KernelRepository {
                 blockerEnabled = blockerEnabled,
                 strictSafety = strictSafety
             )
-            dbgLines.isNotEmpty() -> "/sys/kernel/debug/wakeup_sources" to KernelParsers.parseWakeupSources(dbgLines, limit = 400).map { e ->
-                e.copy(
-                    isUserspace = e.name in uspaceSet,
-                    blocked = blockerEnabled && KernelParsers.matchesAnyWakelockRule(e.name, allRules, strictSafety)
-                )
-            }
             else -> "" to emptyList()
         }
 
@@ -1576,20 +1634,139 @@ class KernelRepository {
         )
     }
 
-    suspend fun writeWakelockBlockerList(rules: List<String>, strictSafety: Boolean): Boolean = withContext(Dispatchers.IO) {
-        val formatted = KernelParsers.formatSemicolonRuleList(rules, strictSafety = strictSafety)
-        if (formatted.isNotEmpty()) {
-            RootShell.writeNode(
-                KernelPaths.BOEFFLA_WL_LIST,
-                formatted,
-                label = "Wakelock Blocker (${formatted.split(';').size} rules)",
-                recordAudit = true
-            )
-        } else {
-            val qPath = RootShell.shellQuote(KernelPaths.BOEFFLA_WL_LIST)
-            RootShell.execRoot("[ -e $qPath ] && printf '\\n' > $qPath").success
+    /**
+     * Ultra-fast (~12ms) partial sync after a single toggle/write: refreshes blocker rules,
+     * stats, and power controls WITHOUT re-scanning wakeup sources or CPU idle states.
+     */
+    suspend fun loadWakelockBlockerQuickState(existing: WakelockStudioState): WakelockStudioState = withContext(Dispatchers.IO) {
+        if (!existing.loaded) return@withContext loadWakelockStudioState()
+        val bDir = KernelPaths.BOEFFLA_WL_DIR
+        val script = """
+            rd() { V=""; [ -r "${'$'}1" ] && read -r V < "${'$'}1" 2>/dev/null; }
+            echo "===BLOCKER==="
+            if [ -d "$bDir" ]; then
+                echo "dir_ok=1"
+                echo "has_stats=$( [ -e "$bDir/stats" ] && echo 1 || echo 0 )"
+                echo "has_enabled=$( [ -e "$bDir/enabled" ] && echo 1 || echo 0 )"
+                echo "has_safety=$( [ -e "$bDir/strict_safety" ] && echo 1 || echo 0 )"
+                rd "$bDir/enabled"; echo "enabled=${'$'}V"
+                rd "$bDir/strict_safety"; echo "strict_safety=${'$'}V"
+                rd "$bDir/debug"; echo "debug=${'$'}V"
+                rd "$bDir/wakelock_blocker"; echo "custom=${'$'}V"
+                rd "$bDir/wakelock_blocker_default"; echo "default=${'$'}V"
+                echo "===BSTATS==="
+                [ -r "$bDir/stats" ] && cat "$bDir/stats" 2>/dev/null
+            else
+                echo "dir_ok=0"
+            fi
+            echo "===POWER==="
+            rd "${KernelPaths.LPM_SLEEP_DISABLED}"; echo "lpm_dis=${'$'}V"
+            rd "${KernelPaths.WQ_POWER_EFFICIENT}"; echo "wq_val=${'$'}V"
+            rd "${KernelPaths.SYS_POWER_MEM_SLEEP}"; echo "ms_val=${'$'}V"
+            rd "${KernelPaths.SYS_POWER_PM_ASYNC}"; echo "pma_val=${'$'}V"
+            rd "${KernelPaths.SYS_POWER_FREEZE_TIMEOUT}"; echo "ft_val=${'$'}V"
+            rd "${KernelPaths.ADRENO_IDLER_ACTIVE}"; echo "idler=${'$'}V"
+            rd "${KernelPaths.KGSL_ROOT}/idle_timer"; echo "gpu_idle=${'$'}V"
+            rd "${KernelPaths.VM_STAT_INTERVAL}"; echo "vm_stat=${'$'}V"
+            rd "${KernelPaths.VM_DIRTY_WRITEBACK}"; echo "vm_wb=${'$'}V"
+            rd "${KernelPaths.PRINTK}"; echo "printk=${'$'}V"
+        """.trimIndent()
+        val sections = splitSections(RootShell.execBest(script).out)
+        val blkKv = parseKv(sections["BLOCKER"].orEmpty())
+        val stats = KernelParsers.parseBlockerStats(sections["BSTATS"].orEmpty())
+        val dirOk = blkKv["dir_ok"] == "1"
+        val isObsidianV2 = dirOk && (blkKv["has_stats"] == "1" || blkKv["has_enabled"] == "1")
+        val backend = when {
+            isObsidianV2 -> WakelockBlockerBackend.OBSIDIAN_V2
+            dirOk -> WakelockBlockerBackend.BOEFFLA_CLASSIC
+            else -> existing.backend
         }
+        val customRules = KernelParsers.parseSemicolonRuleList(blkKv["custom"])
+        val defaultRules = KernelParsers.parseSemicolonRuleList(blkKv["default"])
+        val allRules = (defaultRules + customRules).distinct()
+        val blockerEnabled = when (backend) {
+            WakelockBlockerBackend.OBSIDIAN_V2 -> KernelParsers.parseKernelBool(blkKv["enabled"], stats.enabled)
+            WakelockBlockerBackend.BOEFFLA_CLASSIC -> allRules.isNotEmpty()
+            WakelockBlockerBackend.NONE -> false
+        }
+        val strictSafety = if (blkKv["has_safety"] == "1") {
+            KernelParsers.parseKernelBool(blkKv["strict_safety"], true)
+        } else existing.strictSafety
+        val debugLog = KernelParsers.parseKernelBool(blkKv["debug"], existing.debugLogging)
+
+        val pwrKv = parseKv(sections["POWER"].orEmpty())
+        val (msActive, msAvail) = KernelParsers.parseBracketedList(pwrKv["ms_val"])
+        val pc = existing.powerControls
+        val updatedPc = pc.copy(
+            lpmDeepSleepEnabled = if (pc.lpmSupported && !pwrKv["lpm_dis"].isNullOrBlank()) {
+                !KernelParsers.parseKernelBool(pwrKv["lpm_dis"], !pc.lpmDeepSleepEnabled)
+            } else pc.lpmDeepSleepEnabled,
+            wqPowerEfficient = if (!pwrKv["wq_val"].isNullOrBlank()) KernelParsers.parseKernelBool(pwrKv["wq_val"], pc.wqPowerEfficient) else pc.wqPowerEfficient,
+            memSleepActive = msActive.ifBlank { pc.memSleepActive },
+            memSleepAvailable = msAvail.ifEmpty { pc.memSleepAvailable },
+            pmAsyncEnabled = if (!pwrKv["pma_val"].isNullOrBlank()) KernelParsers.parseKernelBool(pwrKv["pma_val"], pc.pmAsyncEnabled) else pc.pmAsyncEnabled,
+            pmFreezeTimeoutMs = pwrKv["ft_val"]?.toIntOrNull() ?: pc.pmFreezeTimeoutMs,
+            adrenoIdlerActive = if (!pwrKv["idler"].isNullOrBlank()) KernelParsers.parseKernelBool(pwrKv["idler"], pc.adrenoIdlerActive) else pc.adrenoIdlerActive,
+            gpuIdleTimerMs = pwrKv["gpu_idle"]?.toIntOrNull() ?: pc.gpuIdleTimerMs,
+            vmStatInterval = pwrKv["vm_stat"]?.toIntOrNull() ?: pc.vmStatInterval,
+            vmDirtyWriteback = pwrKv["vm_wb"]?.toIntOrNull() ?: pc.vmDirtyWriteback,
+            printkLevel = pwrKv["printk"]?.trim().orEmpty().ifBlank { pc.printkLevel }
+        )
+
+        val updatedEntries = existing.entries.map { e ->
+            e.copy(blocked = blockerEnabled && KernelParsers.matchesAnyWakelockRule(e.name, allRules, strictSafety))
+        }
+        existing.copy(
+            backend = backend,
+            blockerEnabled = blockerEnabled,
+            strictSafety = strictSafety,
+            debugLogging = debugLog,
+            customRules = customRules,
+            defaultRules = defaultRules,
+            activeRulesCount = if (isObsidianV2) stats.activeRules else allRules.size,
+            rejectedCriticalCount = stats.rejectedCritical,
+            totalBlockedEvents = if (stats.totalBlockedEvents > 0L) stats.totalBlockedEvents else existing.totalBlockedEvents,
+            entries = updatedEntries,
+            powerControls = updatedPc,
+            refreshedAtMs = System.currentTimeMillis()
+        )
     }
+
+    /**
+     * Single-roundtrip atomic write of blocker enabled flag + rule list (~20ms instead of 2–3 shell calls).
+     */
+    suspend fun writeWakelockBlockerAtomic(
+        rules: List<String>,
+        strictSafety: Boolean,
+        enableNow: Boolean? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val formatted = KernelParsers.formatSemicolonRuleList(rules, strictSafety = strictSafety)
+        val qList = RootShell.shellQuote(KernelPaths.BOEFFLA_WL_LIST)
+        val qEn = RootShell.shellQuote(KernelPaths.BOEFFLA_WL_ENABLED)
+        val qVal = RootShell.shellQuote(formatted)
+        val enLine = if (enableNow != null) {
+            val ev = if (enableNow) "1" else "0"
+            "if [ -e $qEn ]; then read -r _ce < $qEn 2>/dev/null; [ \"${'$'}_ce\" != \"$ev\" ] && printf '%s\\n' $ev > $qEn 2>/dev/null; fi"
+        } else ""
+        val writeLine = if (formatted.isNotEmpty()) {
+            "printf '%s\\n' $qVal > $qList 2>/dev/null"
+        } else {
+            "printf '\\n' > $qList 2>/dev/null"
+        }
+        val script = """
+            if [ -e $qList ]; then
+                $enLine
+                if $writeLine; then echo "__WL_OK__"; else echo "__WL_FAIL__"; fi
+            else
+                echo "__WL_MISS__"
+            fi
+        """.trimIndent()
+        val res = RootShell.execRoot(script)
+        res.out.any { it == "__WL_OK__" }
+    }
+
+    suspend fun writeWakelockBlockerList(rules: List<String>, strictSafety: Boolean): Boolean =
+        writeWakelockBlockerAtomic(rules = rules, strictSafety = strictSafety, enableNow = null)
 
     suspend fun setWakelockBlockerEnabled(enabled: Boolean): Boolean =
         RootShell.writeNode(
@@ -1661,89 +1838,121 @@ class KernelRepository {
         }
     }
 
+    /**
+     * Single-roundtrip atomic applier (~60–120ms vs 15+ sequential shell roundtrips!).
+     * Checks node existence/writability inline and skips redundant writes when values already match.
+     */
     suspend fun applyFullWakelockPowerConfig(
         config: WakelockPowerConfig,
         includeDoze: Boolean = true,
         includeAppRules: Boolean = false,
         recordAudit: Boolean = true
     ): WakelockApplyResult = withContext(Dispatchers.IO) {
-        val knobs = linkedMapOf<String, String>()
         val formattedRules = KernelParsers.formatSemicolonRuleList(
             config.blockedWakelocks,
             strictSafety = config.strictSafety
         )
-        val hasBlocker = RootShell.exists(KernelPaths.BOEFFLA_WL_LIST)
-        val hasObsidianV2 = RootShell.exists(KernelPaths.BOEFFLA_WL_ENABLED)
+        val qList = RootShell.shellQuote(KernelPaths.BOEFFLA_WL_LIST)
+        val qEn = RootShell.shellQuote(KernelPaths.BOEFFLA_WL_ENABLED)
+        val qSafe = RootShell.shellQuote(KernelPaths.BOEFFLA_WL_SAFETY)
+        val qRulesVal = RootShell.shellQuote(formattedRules)
+        val safeVal = if (config.strictSafety) "1" else "0"
+        val enVal = if (config.blockerEnabled) "1" else "0"
 
-        if (hasBlocker) {
-            if (hasObsidianV2) {
-                // Write strict_safety BEFORE rule list so critical FastChargePro guards are enforced immediately
-                if (RootShell.exists(KernelPaths.BOEFFLA_WL_SAFETY)) {
-                    knobs[KernelPaths.BOEFFLA_WL_SAFETY] = if (config.strictSafety) "1" else "0"
-                }
-                knobs[KernelPaths.BOEFFLA_WL_ENABLED] = if (config.blockerEnabled) "1" else "0"
-            }
-            val listToWrite = if (!hasObsidianV2 && !config.blockerEnabled) "" else formattedRules
-            knobs[KernelPaths.BOEFFLA_WL_LIST] = listToWrite
-        }
-
-        if (RootShell.exists(KernelPaths.LPM_SLEEP_DISABLED)) {
-            knobs[KernelPaths.LPM_SLEEP_DISABLED] = if (config.lpmDeepSleepEnabled) "N" else "Y"
-        }
-        if (RootShell.execBest("[ -w ${RootShell.shellQuote(KernelPaths.WQ_POWER_EFFICIENT)} ] && echo 1").stdout.trim() == "1") {
-            knobs[KernelPaths.WQ_POWER_EFFICIENT] = if (config.wqPowerEfficient) "Y" else "N"
-        }
-        if (config.memSleepMode.isNotBlank() && RootShell.exists(KernelPaths.SYS_POWER_MEM_SLEEP)) {
-            knobs[KernelPaths.SYS_POWER_MEM_SLEEP] = config.memSleepMode
-        }
-        if (RootShell.exists(KernelPaths.SYS_POWER_PM_ASYNC)) {
-            knobs[KernelPaths.SYS_POWER_PM_ASYNC] = if (config.pmAsyncEnabled) "1" else "0"
-        }
-        if (RootShell.exists(KernelPaths.SYS_POWER_FREEZE_TIMEOUT)) {
-            knobs[KernelPaths.SYS_POWER_FREEZE_TIMEOUT] = config.pmFreezeTimeoutMs.coerceIn(2000, 60000).toString()
-        }
-        if (RootShell.exists(KernelPaths.ADRENO_IDLER_ACTIVE)) {
-            knobs[KernelPaths.ADRENO_IDLER_ACTIVE] = if (config.adrenoIdlerActive) "Y" else "N"
-        }
-        if (RootShell.exists("${KernelPaths.KGSL_ROOT}/idle_timer")) {
-            knobs["${KernelPaths.KGSL_ROOT}/idle_timer"] = config.gpuIdleTimerMs.coerceIn(16, 200).toString()
-        }
-        if (RootShell.exists(KernelPaths.VM_STAT_INTERVAL)) {
-            knobs[KernelPaths.VM_STAT_INTERVAL] = config.vmStatInterval.coerceIn(1, 120).toString()
-        }
-        if (RootShell.exists(KernelPaths.VM_DIRTY_WRITEBACK)) {
-            knobs[KernelPaths.VM_DIRTY_WRITEBACK] = config.vmDirtyWriteback.coerceIn(100, 6000).toString()
-        }
-
-        var applied = 0
-        var failed = 0
-        if (knobs.isNotEmpty()) {
-            val (a, f) = RootShell.writeBatch(knobs, recordAudit = recordAudit)
-            applied += a
-            failed += f
-        }
-        // Handle empty-string clear on wakelock_blocker explicitly (writeBatch may skip blank reads)
-        if (hasBlocker && ((hasObsidianV2 && formattedRules.isEmpty()) || (!hasObsidianV2 && !config.blockerEnabled))) {
-            val qPath = RootShell.shellQuote(KernelPaths.BOEFFLA_WL_LIST)
-            if (RootShell.execRoot("printf '\\n' > $qPath").success && applied == 0) {
-                applied++
-            }
-        }
-
-        var dozeOk = false
-        if (includeDoze) {
-            val constants = if (config.dozePresetId == "stock") ""
+        val dozeCmd = if (includeDoze) {
+            val rawConst = if (config.dozePresetId == "stock") ""
             else config.customDozeConstants.ifBlank {
                 DozePreset.BUILT_IN.firstOrNull { it.id == config.dozePresetId }?.constants.orEmpty()
             }
-            dozeOk = setDozeConstants(constants)
-        }
+            val cleanConst = rawConst.trim().replace(Regex("[^a-zA-Z0-9_=.,]"), "")
+            if (cleanConst.isEmpty()) {
+                "settings delete global device_idle_constants >/dev/null 2>&1 && echo 'DOZE_OK=1' || echo 'DOZE_OK=0'"
+            } else {
+                "settings put global device_idle_constants ${RootShell.shellQuote(cleanConst)} >/dev/null 2>&1 && echo 'DOZE_OK=1' || echo 'DOZE_OK=0'"
+            }
+        } else "echo 'DOZE_OK=0'"
+
+        val memSleepLine = if (config.memSleepMode.isNotBlank()) {
+            "wr_node ${RootShell.shellQuote(KernelPaths.SYS_POWER_MEM_SLEEP)} ${RootShell.shellQuote(config.memSleepMode)}"
+        } else ""
+
+        val script = """
+            OK=0; FAIL=0
+            wr_node() {
+                p="${'$'}1"; v="${'$'}2"
+                [ -e "${'$'}p" ] || return 0
+                cur=""; [ -r "${'$'}p" ] && read -r cur < "${'$'}p" 2>/dev/null
+                if [ "${'$'}cur" = "${'$'}v" ]; then
+                    OK=$((OK + 1))
+                    return 0
+                fi
+                if printf '%s\n' "${'$'}v" > "${'$'}p" 2>/dev/null || echo "${'$'}v" > "${'$'}p" 2>/dev/null; then
+                    OK=$((OK + 1))
+                else
+                    FAIL=$((FAIL + 1))
+                fi
+            }
+            if [ -e $qList ]; then
+                if [ -e $qEn ]; then
+                    [ -e $qSafe ] && wr_node $qSafe $safeVal
+                    wr_node $qEn $enVal
+                    cur_wl=""; [ -r $qList ] && read -r cur_wl < $qList 2>/dev/null
+                    if [ "${'$'}cur_wl" = $qRulesVal ]; then
+                        OK=$((OK + 1))
+                    elif [ -n $qRulesVal ]; then
+                        if printf '%s\n' $qRulesVal > $qList 2>/dev/null; then OK=$((OK + 1)); else FAIL=$((FAIL + 1)); fi
+                    else
+                        if printf '\n' > $qList 2>/dev/null; then OK=$((OK + 1)); else FAIL=$((FAIL + 1)); fi
+                    fi
+                else
+                    if [ "$enVal" = "1" ] && [ -n $qRulesVal ]; then
+                        if printf '%s\n' $qRulesVal > $qList 2>/dev/null; then OK=$((OK + 1)); else FAIL=$((FAIL + 1)); fi
+                    else
+                        if printf '\n' > $qList 2>/dev/null; then OK=$((OK + 1)); else FAIL=$((FAIL + 1)); fi
+                    fi
+                fi
+            fi
+            wr_node ${RootShell.shellQuote(KernelPaths.LPM_SLEEP_DISABLED)} ${if (config.lpmDeepSleepEnabled) "N" else "Y"}
+            [ -w ${RootShell.shellQuote(KernelPaths.WQ_POWER_EFFICIENT)} ] && wr_node ${RootShell.shellQuote(KernelPaths.WQ_POWER_EFFICIENT)} ${if (config.wqPowerEfficient) "Y" else "N"}
+            $memSleepLine
+            wr_node ${RootShell.shellQuote(KernelPaths.SYS_POWER_PM_ASYNC)} ${if (config.pmAsyncEnabled) "1" else "0"}
+            wr_node ${RootShell.shellQuote(KernelPaths.SYS_POWER_FREEZE_TIMEOUT)} ${config.pmFreezeTimeoutMs.coerceIn(2000, 60000)}
+            wr_node ${RootShell.shellQuote(KernelPaths.ADRENO_IDLER_ACTIVE)} ${if (config.adrenoIdlerActive) "Y" else "N"}
+            wr_node ${RootShell.shellQuote("${KernelPaths.KGSL_ROOT}/idle_timer")} ${config.gpuIdleTimerMs.coerceIn(16, 200)}
+            wr_node ${RootShell.shellQuote(KernelPaths.VM_STAT_INTERVAL)} ${config.vmStatInterval.coerceIn(1, 120)}
+            wr_node ${RootShell.shellQuote(KernelPaths.VM_DIRTY_WRITEBACK)} ${config.vmDirtyWriteback.coerceIn(100, 6000)}
+            $dozeCmd
+            echo "OK=${'$'}OK"
+            echo "FAIL=${'$'}FAIL"
+        """.trimIndent()
+
+        val res = RootShell.execRoot(script)
+        val kv = parseKv(res.out)
+        val applied = kv["OK"]?.toIntOrNull() ?: 0
+        val failed = kv["FAIL"]?.toIntOrNull() ?: 0
+        val dozeOk = kv["DOZE_OK"] == "1"
 
         var appApplied = 0
         if (includeAppRules && config.appPowerRules.isNotEmpty()) {
-            for (rule in config.appPowerRules.values) {
-                if (applyAppPowerRule(rule)) appApplied++
+            val batchCmd = buildString {
+                for (rule in config.appPowerRules.values) {
+                    val safePkg = rule.packageName.trim().replace(Regex("[^a-zA-Z0-9_.]"), "")
+                    if (safePkg.isEmpty()) continue
+                    val wlMode = if (rule.wakeLockAllowed) "allow" else "ignore"
+                    val bgMode = if (rule.runInBgAllowed) "allow" else "ignore"
+                    val anyBgMode = if (rule.runAnyInBgAllowed) "allow" else "ignore"
+                    val bucket = rule.standbyBucket.lowercase().takeIf {
+                        it in setOf("active", "working_set", "frequent", "rare", "restricted")
+                    } ?: "active"
+                    val qPkg = RootShell.shellQuote(safePkg)
+                    appendLine("cmd appops set --user 0 $qPkg WAKE_LOCK $wlMode 2>/dev/null")
+                    appendLine("cmd appops set --user 0 $qPkg RUN_IN_BACKGROUND $bgMode 2>/dev/null")
+                    appendLine("cmd appops set --user 0 $qPkg RUN_ANY_IN_BACKGROUND $anyBgMode 2>/dev/null")
+                    appendLine("am set-standby-bucket --user 0 $qPkg $bucket 2>/dev/null || true")
+                    appApplied++
+                }
             }
+            if (batchCmd.isNotBlank()) RootShell.execRoot(batchCmd)
         }
 
         WakelockApplyResult(
@@ -1752,6 +1961,54 @@ class KernelRepository {
             dozeApplied = dozeOk,
             appRulesApplied = appApplied
         )
+    }
+
+    /**
+     * One-tap atomic fix for Wi-Fi / WhatsApp internet reconnection delays:
+     * 1. Strips all Wi-Fi RX/WoW/IPA/Netlink data-path wakelocks from the kernel blocker while keeping safe locks.
+     * 2. Restores stock AOSP Doze timings (clears aggressive device_idle_constants).
+     * 3. Whitelists installed instant-messaging apps (WhatsApp, Telegram, Messenger, etc.) from Doze & AppOps throttling.
+     */
+    suspend fun applyInstantWifiWhatsappFix(
+        cleanedRules: List<String>,
+        strictSafety: Boolean,
+        keepBlockerEnabled: Boolean
+    ): Pair<Boolean, Int> = withContext(Dispatchers.IO) {
+        val formatted = KernelParsers.formatSemicolonRuleList(cleanedRules, strictSafety = strictSafety)
+        val qList = RootShell.shellQuote(KernelPaths.BOEFFLA_WL_LIST)
+        val qEn = RootShell.shellQuote(KernelPaths.BOEFFLA_WL_ENABLED)
+        val qVal = RootShell.shellQuote(formatted)
+        val enVal = if (keepBlockerEnabled) "1" else "0"
+        val pkgList = WakelockCatalog.INSTANT_MESSAGING_PACKAGES.joinToString(" ")
+        val script = """
+            WL_OK=0
+            if [ -e $qList ]; then
+                [ -e $qEn ] && printf '%s\n' $enVal > $qEn 2>/dev/null
+                if [ -n $qVal ]; then
+                    printf '%s\n' $qVal > $qList 2>/dev/null && WL_OK=1
+                else
+                    printf '\n' > $qList 2>/dev/null && WL_OK=1
+                fi
+            else
+                WL_OK=1
+            fi
+            settings delete global device_idle_constants >/dev/null 2>&1 || true
+            MSG_FIXED=0
+            for pkg in $pkgList; do
+                if pm path "${'$'}pkg" >/dev/null 2>&1; then
+                    dumpsys deviceidle whitelist "+${'$'}pkg" >/dev/null 2>&1 || true
+                    cmd appops set --user 0 "${'$'}pkg" WAKE_LOCK allow >/dev/null 2>&1 || true
+                    cmd appops set --user 0 "${'$'}pkg" RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true
+                    cmd appops set --user 0 "${'$'}pkg" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true
+                    am set-standby-bucket --user 0 "${'$'}pkg" active >/dev/null 2>&1 || true
+                    MSG_FIXED=$((MSG_FIXED + 1))
+                fi
+            done
+            echo "WL_OK=${'$'}WL_OK"
+            echo "MSG_FIXED=${'$'}MSG_FIXED"
+        """.trimIndent()
+        val kv = parseKv(RootShell.execRoot(script).out)
+        (kv["WL_OK"] == "1") to (kv["MSG_FIXED"]?.toIntOrNull() ?: 0)
     }
 
     /**

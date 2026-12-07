@@ -77,6 +77,47 @@ object WakelockCatalog {
         "me.weishu.kernelsu"
     )
 
+    /**
+     * Wi-Fi / Netlink / IPA active data-path wakeup sources.
+     * Blocking these on Qualcomm SM6250 (qcacld-3.0) can stall TCP keepalives / FCM push
+     * delivery and cause apps like WhatsApp to take several seconds to regain internet on resume.
+     */
+    val WIFI_DATA_PATH_LOCKS: Set<String> = setOf(
+        "qcom_rx_wakelock",
+        "wlan_ipa",
+        "wlan_wow_wl",
+        "pmo_wow_wl",
+        "wlan_rx_wake",
+        "wlan_ctrl_wake",
+        "wlan_wake",
+        "wlan",
+        "NETLINK",
+        "netlink",
+        "IPA_WS",
+        "IPA_RM12",
+        "netmgr_wl",
+        "rmnet_ipa"
+    )
+
+    val INSTANT_MESSAGING_PACKAGES: List<String> = listOf(
+        "com.whatsapp",
+        "com.whatsapp.w4b",
+        "org.telegram.messenger",
+        "org.telegram.messenger.web",
+        "com.facebook.orca",
+        "com.viber.voip",
+        "org.thoughtcrime.securesms"
+    )
+
+    fun isWifiDataPathLock(name: String): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty()) return false
+        if (clean in WIFI_DATA_PATH_LOCKS) return true
+        return clean.endsWith("*") && WIFI_DATA_PATH_LOCKS.any {
+            it.startsWith(clean.removeSuffix("*"))
+        }
+    }
+
     fun isKernelProtectedCritical(name: String): Boolean {
         val clean = name.trim()
         if (clean.isEmpty()) return true
@@ -90,46 +131,46 @@ object WakelockCatalog {
     private val exactEntries: Map<String, WakelockMeta> = mapOf(
         // --- Wi-Fi (qcacld-3.0 / WCN3990 SM6250) ---
         "qcom_rx_wakelock" to WakelockMeta(
-            WakelockCategory.WIFI, WakelockRisk.SAFE,
-            "يوقظ المعالج عند استقبال حزم Wi-Fi في الشبكة المحلية (خصوصاً البث المتعدد mDNS/ARP).",
-            "Holds CPU awake on incoming Wi-Fi RX packets (often LAN broadcast/mDNS chatter).",
-            "آمن وموصى بحجبه لتقليل استنزاف Wi-Fi أثناء السكون.",
-            "Safe & recommended to block for lower Wi-Fi standby drain."
+            WakelockCategory.WIFI, WakelockRisk.MODERATE,
+            "مسار استقبال حزم Wi-Fi الواردة (qcacld-3.0) — حجبه قد يؤخر وصول الإنترنت لتطبيقات مثل واتساب عند الرجوع إليها.",
+            "qcacld-3.0 Wi-Fi RX packet delivery lock — blocking can delay WhatsApp / TCP reconnects on app resume.",
+            "اتركه غير محجوب لإنترنت فوري ومستقر لواتساب وWi-Fi.",
+            "Keep unblocked for instant WhatsApp & Wi-Fi responsiveness."
         ),
         "wlan_extscan_wl" to WakelockMeta(
             WakelockCategory.WIFI, WakelockRisk.SAFE,
             "فحص شبكات Wi-Fi الموسّع في الخلفية لخدمات الموقع.",
             "Wi-Fi background extended scan wakelock used for passive location scanning.",
-            "آمن جداً للحجب — يوفر استيقاظات غير ضرورية.",
-            "Very safe to block — eliminates redundant scan wakeups."
+            "آمن جداً للحجب — يوفر استيقاظات غير ضرورية دون أي تأثير على الإنترنت.",
+            "Very safe to block — eliminates redundant scan wakeups with zero internet impact."
         ),
         "wlan_pno_wl" to WakelockMeta(
             WakelockCategory.WIFI, WakelockRisk.SAFE,
             "البحث المفضّل التلقائي عن الشبكات المحفوظة أثناء إغلاق الشاشة.",
             "Preferred Network Offload (PNO) scan while screen is off.",
-            "آمن للحجب عند عدم الحاجة للتنقل الدائم بين شبكات Wi-Fi.",
-            "Safe to block when not constantly roaming between saved Wi-Fi networks."
+            "آمن للحجب ولا يؤثر على سرعة اتصال Wi-Fi النشط.",
+            "Safe to block without affecting active Wi-Fi speed."
         ),
         "wlan_wow_wl" to WakelockMeta(
-            WakelockCategory.WIFI, WakelockRisk.SAFE,
-            "إيقاظ Wake-on-WLAN لحزم التحكم والاتصال أثناء السكون.",
-            "Wake-on-WLAN (WoW) trigger on qcacld-3.0 firmware wake events.",
-            "آمن للحجب في السكون اليومي؛ فك حجبه فقط إذا لاحظت تأخر مكالمات VoIP.",
-            "Safe for standby; unblock only if VoIP push calls experience delay."
+            WakelockCategory.WIFI, WakelockRisk.MODERATE,
+            "إيقاظ Wake-on-WLAN لاستقبال إشعارات الدفع وحزم TCP أثناء الخمول.",
+            "Wake-on-WLAN (WoW) trigger for push notifications and TCP keepalives.",
+            "اتركه مفتوحاً لضمان وصول رسائل واتساب ومكالمات VoIP فوراً.",
+            "Keep unblocked for instant WhatsApp messages & VoIP calls."
         ),
         "pmo_wow_wl" to WakelockMeta(
-            WakelockCategory.WIFI, WakelockRisk.SAFE,
-            "قفل وحدة PMO Power Management Offload لإيقاظ Wi-Fi.",
-            "qcacld-3.0 Power Management Offload (PMO) WoW wakelock.",
-            "آمن للحجب لتحسين السبات العميق.",
-            "Safe to block to improve deep sleep residency."
+            WakelockCategory.WIFI, WakelockRisk.MODERATE,
+            "قفل وحدة PMO Power Management Offload لإيقاظ Wi-Fi عند وصول حزم الشبكة.",
+            "qcacld-3.0 Power Management Offload (PMO) WoW wakelock for incoming packets.",
+            "اتركه مفتوحاً للاستجابة الفورية لـ Wi-Fi والواتساب.",
+            "Keep unblocked for instant Wi-Fi & WhatsApp push delivery."
         ),
         "wlan_ipa" to WakelockMeta(
-            WakelockCategory.WIFI, WakelockRisk.SAFE,
-            "ربط تسريع الحزم IPA ببطاقة Wi-Fi عند تدفق البيانات.",
-            "WLAN hardware IPA offload wakelock for packet acceleration.",
-            "آمن للحجب أثناء السكون بدون التأثير على سرعة التصفح النشط.",
-            "Safe to block for standby without hurting active throughput."
+            WakelockCategory.WIFI, WakelockRisk.MODERATE,
+            "مسرّع الحزم العتادي IPA الخاص بـ Wi-Fi — حجبه قد يسبب بطئاً مؤقتاً في استئناف اتصال التطبيقات.",
+            "WLAN hardware IPA packet offload wakelock — blocking may stall app socket resume on Wi-Fi.",
+            "اتركه غير محجوب لثبات واستجابة Wi-Fi الفورية.",
+            "Keep unblocked for instant Wi-Fi packet resumption."
         ),
         "wlan_tdls" to WakelockMeta(
             WakelockCategory.WIFI, WakelockRisk.SAFE,
@@ -197,18 +238,18 @@ object WakelockCatalog {
 
         // --- Cellular / IPA / Network ---
         "NETLINK" to WakelockMeta(
-            WakelockCategory.CELLULAR_IPA, WakelockRisk.SAFE,
-            "إشعارات مقبس Netlink الداخلية بين الكيرنل ونظام الشبكة في أندرويد.",
-            "Kernel-to-userspace Netlink routing/network event socket wakeup.",
-            "آمن وموصى به — سبب شائع لاستيقاظات قصيرة متكررة.",
-            "Safe & recommended — common source of frequent micro-wakeups."
+            WakelockCategory.CELLULAR_IPA, WakelockRisk.MODERATE,
+            "إشعارات مقبس Netlink بين الكيرنل وnetd — حجبه قد يؤخر استعادة اتصال التطبيقات بالإنترنت عند التنقل بينها.",
+            "Kernel-to-netd Netlink network state socket — blocking can delay app internet reconnection.",
+            "اتركه غير محجوب إذا لاحظت تأخر اتصال واتساب أو التطبيقات بالإنترنت.",
+            "Keep unblocked for instant app network state & WhatsApp reconnection."
         ),
         "netlink" to WakelockMeta(
-            WakelockCategory.CELLULAR_IPA, WakelockRisk.SAFE,
+            WakelockCategory.CELLULAR_IPA, WakelockRisk.MODERATE,
             "إشعارات مقبس Netlink الداخلية للشبكة.",
             "Kernel Netlink network event wakeup source.",
-            "آمن وموصى به لتقليل استيقاظات السكون.",
-            "Safe & recommended to curb standby micro-wakeups."
+            "اتركه غير محجوب لضمان سرعة استجابة الشبكة للتطبيقات.",
+            "Keep unblocked for instant app network responsiveness."
         ),
         "IPA_WS" to WakelockMeta(
             WakelockCategory.CELLULAR_IPA, WakelockRisk.MODERATE,
