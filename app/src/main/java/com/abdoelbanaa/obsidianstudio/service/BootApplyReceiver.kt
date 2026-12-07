@@ -32,6 +32,7 @@ class BootApplyReceiver : BroadcastReceiver() {
         val vibCfg = app.preferences.vibrationConfig.value
         val dispCfg = app.preferences.displayConfig.value
         val fcCfg = app.preferences.fastChargeConfig.value
+        val wlCfg = app.preferences.wakelockConfig.value
 
         if (cfg.monitorServiceEnabled || cfg.chargeGuardEnabled || cfg.perAppEnabled || aiCfg.enabled) {
             ObsidianMonitorService.syncState(context, true)
@@ -41,8 +42,9 @@ class BootApplyReceiver : BroadcastReceiver() {
         val shouldApplyVibration = vibCfg.hasCustomSaved && vibCfg.applyOnBoot
         val shouldApplyDisplay = dispCfg.hasCustomSaved && dispCfg.applyOnBoot
         val shouldApplyFastCharge = fcCfg.hasCustomSaved && fcCfg.applyOnBoot
+        val shouldApplyWakelock = wlCfg.hasCustomSaved && wlCfg.applyOnBoot
 
-        if (!shouldApplyProfile && !shouldApplyVibration && !shouldApplyDisplay && !shouldApplyFastCharge) return
+        if (!shouldApplyProfile && !shouldApplyVibration && !shouldApplyDisplay && !shouldApplyFastCharge && !shouldApplyWakelock) return
 
         // Boot-Loop Safety Guard for CPU/kernel profile apply
         var applyProfileSafe = shouldApplyProfile
@@ -51,7 +53,7 @@ class BootApplyReceiver : BroadcastReceiver() {
             app.preferences.update { it.copy(applyOnBoot = false, bootLoopGuardTripped = true) }
             notifyBoot(context, "Boot-Loop Guard Triggered", "Profile Apply-on-Boot disabled automatically for safety.", false)
             applyProfileSafe = false
-            if (!shouldApplyVibration && !shouldApplyDisplay && !shouldApplyFastCharge) return
+            if (!shouldApplyVibration && !shouldApplyDisplay && !shouldApplyFastCharge && !shouldApplyWakelock) return
         }
 
         val pending = goAsync()
@@ -99,6 +101,18 @@ class BootApplyReceiver : BroadcastReceiver() {
                             else -> "Stock"
                         }
                         summaryParts.add("FastCharge $modeLabel ($fcApplied)")
+                    }
+                }
+
+                if (shouldApplyWakelock) {
+                    val wlRes = app.kernelRepository.applyFullWakelockPowerConfig(
+                        config = wlCfg,
+                        includeDoze = true,
+                        includeAppRules = true,
+                        recordAudit = true
+                    )
+                    if (wlRes.ok) {
+                        summaryParts.add("Wakelock (${wlCfg.blockedWakelocks.size} rules)")
                     }
                 }
 

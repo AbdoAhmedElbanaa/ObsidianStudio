@@ -27,6 +27,7 @@ class ObsidianMonitorService : Service() {
     private val wakeupSignal = Channel<Unit>(Channel.CONFLATED)
     private var lastAppliedPerAppPkg: String? = null
     private var lastVibDriftCheckMs: Long = 0L
+    private var lastWlDriftCheckMs: Long = 0L
     private var lastNotifText: String = ""
     private var receiverRegistered: Boolean = false
 
@@ -186,6 +187,23 @@ class ObsidianMonitorService : Service() {
                         app.kernelRepository.applyVibrationConfig(
                             config = vibCfg,
                             includeSystem = false,
+                            recordAudit = true
+                        )
+                    }
+                }
+
+                // 5. Wakelock Blocker Drift Auto-Restore (screen-ON only -> zero standby drain!)
+                val wlCfg = app.preferences.wakelockConfig.value
+                if (snap.rootGranted && wlCfg.hasCustomSaved && wlCfg.autoReapplyOnDrift &&
+                    now - lastWlDriftCheckMs >= 60_000L
+                ) {
+                    lastWlDriftCheckMs = now
+                    val wlSynced = app.kernelRepository.isWakelockConfigSyncedWithKernel(wlCfg)
+                    if (!wlSynced) {
+                        app.kernelRepository.applyFullWakelockPowerConfig(
+                            config = wlCfg,
+                            includeDoze = false,
+                            includeAppRules = false,
                             recordAudit = true
                         )
                     }

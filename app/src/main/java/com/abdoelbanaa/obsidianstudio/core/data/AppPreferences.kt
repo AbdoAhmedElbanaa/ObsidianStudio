@@ -9,6 +9,9 @@ import com.abdoelbanaa.obsidianstudio.core.model.DisplayConfig
 import com.abdoelbanaa.obsidianstudio.core.model.FastChargeConfig
 import com.abdoelbanaa.obsidianstudio.core.model.VibrationConfig
 import com.abdoelbanaa.obsidianstudio.core.model.VibrationPreset
+import com.abdoelbanaa.obsidianstudio.core.model.WakelockBaselineSnapshot
+import com.abdoelbanaa.obsidianstudio.core.model.WakelockPowerConfig
+import com.abdoelbanaa.obsidianstudio.core.model.WakelockPowerPreset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,6 +46,10 @@ data class UserSettings(
             "/sys/kernel/obsidian_chg/fast_charge_mode",
             "/sys/kernel/obsidian_chg/true_charge_enabled",
             "/sys/kernel/obsidian_chg/status",
+            "/sys/class/misc/boeffla_wakelock_blocker/wakelock_blocker",
+            "/sys/class/misc/boeffla_wakelock_blocker/enabled",
+            "/sys/class/misc/boeffla_wakelock_blocker/stats",
+            "/sys/module/workqueue/parameters/power_efficient",
             "/proc/sys/vm/stat_interval",
             "/proc/sys/vm/dirty_writeback_centisecs",
             "/proc/sys/vm/swappiness",
@@ -76,6 +83,15 @@ class AppPreferences(context: Context) {
 
     private val _fastChargeConfig = MutableStateFlow(readFastChargeConfig())
     val fastChargeConfig: StateFlow<FastChargeConfig> = _fastChargeConfig.asStateFlow()
+
+    private val _wakelockConfig = MutableStateFlow(readWakelockConfig())
+    val wakelockConfig: StateFlow<WakelockPowerConfig> = _wakelockConfig.asStateFlow()
+
+    private val _customWakelockPresets = MutableStateFlow(readCustomWakelockPresets())
+    val customWakelockPresets: StateFlow<List<WakelockPowerPreset>> = _customWakelockPresets.asStateFlow()
+
+    private val _wakelockBaseline = MutableStateFlow(readWakelockBaseline())
+    val wakelockBaseline: StateFlow<WakelockBaselineSnapshot?> = _wakelockBaseline.asStateFlow()
 
     private fun readAiConfig(): AiConfig {
         val raw = prefs.getString("ai_config_json", null) ?: return AiConfig()
@@ -170,6 +186,74 @@ class AppPreferences(context: Context) {
         prefs.edit().putString("fast_charge_config_json", json.encodeToString(next)).commit()
         _fastChargeConfig.value = next
         return next
+    }
+
+    private fun readWakelockConfig(): WakelockPowerConfig {
+        val raw = prefs.getString("wakelock_power_config_json", null) ?: return WakelockPowerConfig()
+        return try {
+            val decoded = json.decodeFromString<WakelockPowerConfig>(raw)
+            decoded.copy(
+                pmFreezeTimeoutMs = decoded.pmFreezeTimeoutMs.coerceIn(2000, 60000),
+                gpuIdleTimerMs = decoded.gpuIdleTimerMs.coerceIn(16, 200),
+                vmStatInterval = decoded.vmStatInterval.coerceIn(1, 120),
+                vmDirtyWriteback = decoded.vmDirtyWriteback.coerceIn(100, 6000)
+            )
+        } catch (_: Throwable) {
+            WakelockPowerConfig()
+        }
+    }
+
+    fun updateWakelockConfig(transform: (WakelockPowerConfig) -> WakelockPowerConfig): WakelockPowerConfig {
+        val rawNext = transform(_wakelockConfig.value)
+        val next = rawNext.copy(
+            pmFreezeTimeoutMs = rawNext.pmFreezeTimeoutMs.coerceIn(2000, 60000),
+            gpuIdleTimerMs = rawNext.gpuIdleTimerMs.coerceIn(16, 200),
+            vmStatInterval = rawNext.vmStatInterval.coerceIn(1, 120),
+            vmDirtyWriteback = rawNext.vmDirtyWriteback.coerceIn(100, 6000)
+        )
+        prefs.edit().putString("wakelock_power_config_json", json.encodeToString(next)).commit()
+        _wakelockConfig.value = next
+        return next
+    }
+
+    private fun readCustomWakelockPresets(): List<WakelockPowerPreset> {
+        val raw = prefs.getString("wakelock_custom_presets_json", null) ?: return emptyList()
+        return try {
+            json.decodeFromString<List<WakelockPowerPreset>>(raw)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun saveCustomWakelockPreset(preset: WakelockPowerPreset) {
+        val current = _customWakelockPresets.value.filterNot { it.id == preset.id }
+        val next = listOf(preset.copy(isBuiltIn = false)) + current
+        prefs.edit().putString("wakelock_custom_presets_json", json.encodeToString(next)).commit()
+        _customWakelockPresets.value = next
+    }
+
+    fun deleteCustomWakelockPreset(id: String) {
+        val next = _customWakelockPresets.value.filterNot { it.id == id }
+        prefs.edit().putString("wakelock_custom_presets_json", json.encodeToString(next)).commit()
+        _customWakelockPresets.value = next
+    }
+
+    private fun readWakelockBaseline(): WakelockBaselineSnapshot? {
+        val raw = prefs.getString("wakelock_baseline_json", null) ?: return null
+        return try {
+            json.decodeFromString<WakelockBaselineSnapshot>(raw)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun setWakelockBaseline(snapshot: WakelockBaselineSnapshot?) {
+        if (snapshot == null) {
+            prefs.edit().remove("wakelock_baseline_json").commit()
+        } else {
+            prefs.edit().putString("wakelock_baseline_json", json.encodeToString(snapshot)).commit()
+        }
+        _wakelockBaseline.value = snapshot
     }
 
     private fun readAll(): UserSettings = UserSettings(
