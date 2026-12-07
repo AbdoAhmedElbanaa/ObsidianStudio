@@ -17,7 +17,7 @@ import kotlinx.serialization.json.Json
 data class UserSettings(
     val language: AppLanguage = AppLanguage.ARABIC,
     val themeMode: AppThemeMode = AppThemeMode.OBSIDIAN_DARK,
-    val pollIntervalMs: Long = 1000L,
+    val pollIntervalMs: Long = 1500L,
     val activeProfileId: String = "stock_obsidian",
     val applyOnBoot: Boolean = false,
     val bootDelaySeconds: Int = 20,
@@ -34,8 +34,13 @@ data class UserSettings(
         val DEFAULT_BOOKMARKS = setOf(
             "/sys/devices/system/cpu/cpufreq/policy0/scaling_governor",
             "/sys/devices/system/cpu/cpufreq/policy6/scaling_governor",
+            "/sys/module/lpm_levels/parameters/sleep_disabled",
+            "/sys/module/adreno_idler/parameters/adreno_idler_active",
             "/sys/class/kgsl/kgsl-3d0/devfreq/governor",
-            "/sys/kernel/mm/lru_gen/enabled",
+            "/sys/class/kgsl/kgsl-3d0/idle_timer",
+            "/sys/block/sda/queue/scheduler",
+            "/proc/sys/vm/stat_interval",
+            "/proc/sys/vm/dirty_writeback_centisecs",
             "/proc/sys/vm/swappiness",
             "/proc/sys/net/ipv4/tcp_congestion_control",
             "/sys/devices/platform/kcal_ctrl.0/kcal"
@@ -137,7 +142,7 @@ class AppPreferences(context: Context) {
     private fun readAll(): UserSettings = UserSettings(
         language = AppLanguage.fromCode(prefs.getString("language", AppLanguage.ARABIC.code)),
         themeMode = AppThemeMode.fromCode(prefs.getString("theme_mode", AppThemeMode.OBSIDIAN_DARK.code)),
-        pollIntervalMs = prefs.getLong("poll_interval_ms", 1000L).coerceIn(500L, 5000L),
+        pollIntervalMs = prefs.getLong("poll_interval_ms", 1500L).coerceIn(500L, 5000L),
         activeProfileId = prefs.getString("active_profile_id", "stock_obsidian") ?: "stock_obsidian",
         applyOnBoot = prefs.getBoolean("apply_on_boot", false),
         bootDelaySeconds = prefs.getInt("boot_delay_sec", 20).coerceIn(5, 60),

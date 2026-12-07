@@ -115,6 +115,8 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
     private var pollingJob: Job? = null
+    @Volatile
+    private var uiVisible: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -126,16 +128,36 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             syncMonitorService()
             refreshProfilesAndRules()
             refreshReports()
+            if (uiVisible) {
+                startPolling()
+            }
+        }
+    }
+
+    fun onAppStarted() {
+        uiVisible = true
+        if (pollingJob?.isActive != true) {
             startPolling()
         }
+    }
+
+    fun onAppStopped() {
+        uiVisible = false
+        pollingJob?.cancel()
+        pollingJob = null
     }
 
     fun startPolling() {
         pollingJob?.cancel()
         pollingJob = viewModelScope.launch(Dispatchers.IO) {
             val pm = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            while (isActive) {
+            while (isActive && uiVisible) {
                 try {
+                    val interactive = pm?.isInteractive ?: true
+                    if (!interactive) {
+                        delay(5000L)
+                        continue
+                    }
                     val interval = settings.value.pollIntervalMs.coerceIn(500L, 5000L)
                     val snap = app.sampleTelemetryShared(minAgeMs = (interval - 250L).coerceAtLeast(350L))
                     _history.update { h ->
@@ -147,7 +169,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                             netTotalKbps = (h.netTotalKbps + (snap.netRxKbps + snap.netTxKbps)).takeLast(60)
                         )
                     }
-                    app.recordTelemetrySampleIfDue(snap, pm?.isInteractive ?: true, 60_000L)
+                    app.recordTelemetrySampleIfDue(snap, true, 60_000L)
                     // Keep UI live AI brain fresh without hammering obsidian_ai if service just ticked
                     aiRuntime.evaluateRealtime(snap, executeDirectives = false)
                 } catch (_: Throwable) {
@@ -324,6 +346,47 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         val ok = RootShell.writeNode(path, value, label = label)
         onDone?.invoke()
         notify(if (ok) "${label.ifBlank { path.substringAfterLast('/') }} = $value" else "Write failed: $path")
+    }
+
+    fun setLpmDeepSleepEnabled(enabled: Boolean) = viewModelScope.launch {
+        _cpuState.update { it.copy(lpmDeepSleepEnabled = enabled) }
+        app.updateSnapshotOptimistic { it.copy(lpmDeepSleepEnabled = enabled) }
+        val raw = if (enabled) "N" else "Y"
+        val ok = RootShell.writeNode(KernelPaths.LPM_SLEEP_DISABLED, raw, label = "LPM sleep_disabled")
+        refreshCpu()
+        notify(
+            if (ok) "LPM Deep Sleep (C3/C4) ${if (enabled) "ENABLED" else "DISABLED"}"
+            else "Failed to toggle LPM Deep Sleep"
+        )
+    }
+
+    fun setAdrenoIdlerActive(enabled: Boolean) = viewModelScope.launch {
+        _gpuState.update { it.copy(adrenoIdlerActive = enabled) }
+        app.updateSnapshotOptimistic { it.copy(adrenoIdlerActive = enabled) }
+        val ok = RootShell.writeNode(KernelPaths.ADRENO_IDLER_ACTIVE, if (enabled) "Y" else "N", label = "Adreno Idler Active")
+        refreshGpu()
+        notify(if (ok) "Adreno Idler ${if (enabled) "ON" else "OFF"}" else "Failed to toggle Adreno Idler")
+    }
+
+    fun applyAdrenoIdlerPreset(
+        label: String,
+        active: Boolean,
+        downDiff: Int,
+        idleWait: Int,
+        workload: Long
+    ) = viewModelScope.launch {
+        _gpuState.update {
+            it.copy(
+                adrenoIdlerActive = active,
+                adrenoIdlerDownDiff = downDiff,
+                adrenoIdlerIdleWait = idleWait,
+                adrenoIdlerWorkload = workload
+            )
+        }
+        app.updateSnapshotOptimistic { it.copy(adrenoIdlerActive = active) }
+        val ok = repo.applyAdrenoIdlerPreset(active, downDiff, idleWait, workload)
+        refreshGpu()
+        notify(if (ok) "Adreno Idler → $label" else "Failed to apply Adreno Idler preset")
     }
 
     // --- Memory & ZRAM ---

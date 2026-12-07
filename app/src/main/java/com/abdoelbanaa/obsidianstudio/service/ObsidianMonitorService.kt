@@ -5,27 +5,80 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.abdoelbanaa.obsidianstudio.MainActivity
 import com.abdoelbanaa.obsidianstudio.ObsidianApplication
 import com.abdoelbanaa.obsidianstudio.R
+import com.abdoelbanaa.obsidianstudio.core.root.RootShell
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 
 class ObsidianMonitorService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val wakeupSignal = Channel<Unit>(Channel.CONFLATED)
     private var lastAppliedPerAppPkg: String? = null
     private var lastVibDriftCheckMs: Long = 0L
+    private var lastNotifText: String = ""
+    private var receiverRegistered: Boolean = false
+
+    private val powerStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            wakeupSignal.trySend(Unit)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                powerStateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            receiverRegistered = true
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIF_ID, buildNotification("Obsidian Studio Guard Active"))
         scope.coroutineContext.cancelChildren()
         scope.launch { monitorLoop() }
         return START_STICKY
+    }
+
+    private fun isDevicePluggedIn(): Boolean {
+        val batIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val plugged = batIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        return plugged != 0
+    }
+
+    private fun updateNotificationIfChanged(text: String) {
+        if (text == lastNotifText) return
+        lastNotifText = text
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIF_ID, buildNotification(text))
+    }
+
+    private suspend fun waitInterruptible(delayMs: Long) {
+        withTimeoutOrNull(delayMs) {
+            wakeupSignal.receive()
+        }
     }
 
     private suspend fun monitorLoop() {
@@ -43,19 +96,58 @@ class ObsidianMonitorService : Service() {
                 }
 
                 val screenOn = pm.isInteractive
-                val snap = app.sampleTelemetryShared(minAgeMs = if (screenOn) 1200L else 5000L)
+
+                // ZERO-DRAIN SCREEN-OFF PATH:
+                // Never poll full root telemetry every 25s while the phone is asleep in standby!
+                if (!screenOn) {
+                    val plugged = isDevicePluggedIn()
+                    if (cfg.chargeGuardEnabled && plugged) {
+                        if (RootShell.rootGranted.value || RootShell.probeRoot(forceReconnect = false)) {
+                            val bat = app.kernelRepository.readQuickBatteryForGuard()
+                            if (bat.valid) {
+                                val overLimit = bat.pct >= cfg.chargeStopPct
+                                val overTemp = bat.tempC >= cfg.chargeMaxTempC
+                                val belowResume = bat.pct <= cfg.chargeResumePct && bat.tempC <= (cfg.chargeMaxTempC - 2f)
+                                var bypassed = bat.chargingSuspended
+                                if ((overLimit || overTemp) && !bypassed) {
+                                    if (app.kernelRepository.setChargeBypass(true)) bypassed = true
+                                } else if (belowResume && bypassed) {
+                                    if (app.kernelRepository.setChargeBypass(false)) bypassed = false
+                                }
+                                updateNotificationIfChanged(
+                                    "Charge Guard · ${bat.pct}% · ${"%.1f".format(bat.tempC)}°C" +
+                                        if (bypassed) " · Bypass ON" else ""
+                                )
+                            }
+                        }
+                        waitInterruptible(45_000L)
+                    } else if (cfg.monitorServiceEnabled) {
+                        // Standby telemetry logging: gentle 15-minute cadence instead of 25s wakeups
+                        val snap = app.sampleTelemetryShared(minAgeMs = 60_000L)
+                        app.recordTelemetrySampleIfDue(snap, false, 900_000L)
+                        updateNotificationIfChanged("Standby Logger · ${snap.batteryPct}% · Deep Sleep ${"%.0f".format(snap.deepSleepPct)}%")
+                        waitInterruptible(900_000L)
+                    } else {
+                        // Pure sleep: zero timers, zero root shells until ACTION_SCREEN_ON or ACTION_POWER_CONNECTED!
+                        updateNotificationIfChanged("Obsidian Guard · Sleeping (Zero Drain)")
+                        wakeupSignal.receive()
+                    }
+                    continue
+                }
+
+                // SCREEN-ON PATH
+                val snap = app.sampleTelemetryShared(minAgeMs = 1500L)
                 val now = System.currentTimeMillis()
 
-                // 0. Real-Time Obsidian AI Engine tick (pauses on Screen-Off for zero drain!)
+                // 0. Real-Time Obsidian AI Engine tick
                 var aiBanner = ""
-                if (aiCfg.enabled && screenOn) {
+                if (aiCfg.enabled) {
                     val aiRes = app.aiRuntime.evaluateRealtime(snap, executeDirectives = true)
                     aiBanner = "AI: ${aiRes.winner.titleEn} (${aiRes.confidencePct}%) · "
                 }
 
-                // 1. Telemetry logging every 60s when screen on, or 5 min when screen off
-                val sampleGap = if (screenOn) 60_000L else 300_000L
-                app.recordTelemetrySampleIfDue(snap, screenOn, sampleGap)
+                // 1. Telemetry logging every 60s when screen on
+                app.recordTelemetrySampleIfDue(snap, true, 60_000L)
 
                 // 2. Smart Charge Guard (Stop at chargeStopPct or over-temp, resume below chargeResumePct)
                 if (cfg.chargeGuardEnabled && snap.rootGranted) {
@@ -70,7 +162,7 @@ class ObsidianMonitorService : Service() {
                 }
 
                 // 3. Per-App Profile Auto-Switcher
-                if (cfg.perAppEnabled && screenOn && usm != null && snap.rootGranted) {
+                if (cfg.perAppEnabled && usm != null && snap.rootGranted) {
                     val fgPkg = detectForegroundPackage(usm, now)
                     if (fgPkg != null && fgPkg != lastAppliedPerAppPkg) {
                         val rule = app.database.getPerAppRules().firstOrNull { it.enabled && it.packageName == fgPkg }
@@ -85,7 +177,7 @@ class ObsidianMonitorService : Service() {
 
                 // 4. AW8624 Vibration Drift Auto-Restore (protects against aw8624_recover_work resets)
                 val vibCfg = app.preferences.vibrationConfig.value
-                if (screenOn && snap.rootGranted && vibCfg.hasCustomSaved && vibCfg.autoReapplyOnDrift &&
+                if (snap.rootGranted && vibCfg.hasCustomSaved && vibCfg.autoReapplyOnDrift &&
                     now - lastVibDriftCheckMs >= 60_000L
                 ) {
                     lastVibDriftCheckMs = now
@@ -101,19 +193,13 @@ class ObsidianMonitorService : Service() {
 
                 val statusText = "${aiBanner}${snap.littleGov}/${snap.bigGov} · ${snap.batteryPct}% · ${"%.1f".format(snap.batteryTempC)}°C" +
                     if (snap.chargingSuspended) " · Bypass ON" else ""
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(NOTIF_ID, buildNotification(statusText))
+                updateNotificationIfChanged(statusText)
 
-                val loopDelay = if (screenOn) {
-                    if (aiCfg.enabled) 2000L else 4000L
-                } else {
-                    25_000L
-                }
-                delay(loopDelay)
+                waitInterruptible(if (aiCfg.enabled) 2500L else 5000L)
             } catch (_: CancellationException) {
                 break
             } catch (_: Throwable) {
-                delay(10_000L)
+                waitInterruptible(10_000L)
             }
         }
     }
@@ -145,6 +231,11 @@ class ObsidianMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        if (receiverRegistered) {
+            runCatching { unregisterReceiver(powerStateReceiver) }
+            receiverRegistered = false
+        }
+        wakeupSignal.close()
         scope.cancel()
         super.onDestroy()
     }
