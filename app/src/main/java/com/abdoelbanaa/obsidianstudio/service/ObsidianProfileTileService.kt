@@ -21,6 +21,7 @@ class ObsidianProfileTileService : TileService() {
             val currentId = app.preferences.settings.value.activeProfileId
             val next = app.profileEngine.nextCycleProfile(currentId)
             app.profileEngine.applyProfile(next)
+            app.aiRuntime.notifyExternalProfileApplied(next.id)
             withContext(Dispatchers.Main) { updateTile() }
         }
     }

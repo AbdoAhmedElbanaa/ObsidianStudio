@@ -112,7 +112,7 @@ class ObsidianMonitorService : Service() {
                                 var bypassed = bat.chargingSuspended
                                 if ((overLimit || overTemp) && !bypassed) {
                                     if (app.kernelRepository.setChargeBypass(true)) bypassed = true
-                                } else if (belowResume && bypassed) {
+                                } else if (belowResume && bypassed && !app.aiRuntime.isManagingChargeBypass()) {
                                     if (app.kernelRepository.setChargeBypass(false)) bypassed = false
                                 }
                                 updateNotificationIfChanged(
@@ -144,41 +144,48 @@ class ObsidianMonitorService : Service() {
                 var aiBanner = ""
                 if (aiCfg.enabled) {
                     val aiRes = app.aiRuntime.evaluateRealtime(snap, executeDirectives = true)
-                    aiBanner = "AI: ${aiRes.winner.titleEn} (${aiRes.confidencePct}%) · "
+                    val boostTag = when {
+                        aiRes.currentlyBoostedClass != null -> " [${aiRes.currentlyBoostedClass.titleEn}]"
+                        aiRes.nightCoolChargingActive -> " [Cool Chg]"
+                        else -> ""
+                    }
+                    aiBanner = "AI: ${aiRes.winner.titleEn} (${aiRes.confidencePct}%)$boostTag · "
                 }
 
                 // 1. Telemetry logging every 60s when screen on
                 app.recordTelemetrySampleIfDue(snap, true, 60_000L)
 
-                // 2. Smart Charge Guard (Stop at chargeStopPct or over-temp, resume below chargeResumePct)
+                // 2. Smart Charge Guard (coordinated with AI Bypass ownership so subsystems never fight!)
                 if (cfg.chargeGuardEnabled && snap.rootGranted) {
                     val overLimit = snap.batteryPct >= cfg.chargeStopPct
                     val overTemp = snap.batteryTempC >= cfg.chargeMaxTempC
                     val belowResume = snap.batteryPct <= cfg.chargeResumePct && snap.batteryTempC <= (cfg.chargeMaxTempC - 2f)
                     if ((overLimit || overTemp) && !snap.chargingSuspended) {
                         app.kernelRepository.setChargeBypass(true)
-                    } else if (belowResume && snap.chargingSuspended) {
+                    } else if (belowResume && snap.chargingSuspended && !app.aiRuntime.isManagingChargeBypass()) {
                         app.kernelRepository.setChargeBypass(false)
                     }
                 }
 
-                // 3. Per-App Profile Auto-Switcher
-                if (cfg.perAppEnabled && usm != null && snap.rootGranted) {
+                // 3. Per-App Profile Auto-Switcher (yields during AI Thermal Guard emergencies)
+                if (cfg.perAppEnabled && usm != null && snap.rootGranted && !app.aiRuntime.isThermalGuardActive()) {
                     val fgPkg = detectForegroundPackage(usm, now)
                     if (fgPkg != null && fgPkg != lastAppliedPerAppPkg) {
                         val rule = app.database.getPerAppRules().firstOrNull { it.enabled && it.packageName == fgPkg }
                         if (rule != null) {
                             app.profileEngine.findById(rule.profileId)?.let { prof ->
                                 app.profileEngine.applyProfile(prof)
+                                app.aiRuntime.notifyExternalProfileApplied(prof.id)
                             }
                             lastAppliedPerAppPkg = fgPkg
                         }
                     }
                 }
 
-                // 4. AW8624 Vibration Drift Auto-Restore (protects against aw8624_recover_work resets)
+                // 4. AW8624 Vibration Drift Auto-Restore (pauses cleanly while AI owns Gaming Haptics)
                 val vibCfg = app.preferences.vibrationConfig.value
                 if (snap.rootGranted && vibCfg.hasCustomSaved && vibCfg.autoReapplyOnDrift &&
+                    !app.aiRuntime.isManagingHaptics() &&
                     now - lastVibDriftCheckMs >= 60_000L
                 ) {
                     lastVibDriftCheckMs = now
@@ -192,9 +199,10 @@ class ObsidianMonitorService : Service() {
                     }
                 }
 
-                // 5. Wakelock Blocker Drift Auto-Restore (screen-ON only -> zero standby drain!)
+                // 5. Wakelock Blocker Drift Auto-Restore (screen-ON only & pauses cleanly while AI manages Wakelock/Idler!)
                 val wlCfg = app.preferences.wakelockConfig.value
                 if (snap.rootGranted && wlCfg.hasCustomSaved && wlCfg.autoReapplyOnDrift &&
+                    !app.aiRuntime.isManagingWakelock() &&
                     now - lastWlDriftCheckMs >= 60_000L
                 ) {
                     lastWlDriftCheckMs = now

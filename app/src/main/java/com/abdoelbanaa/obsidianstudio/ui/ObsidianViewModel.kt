@@ -168,6 +168,32 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
 
     init {
         viewModelScope.launch {
+            aiRuntime.liveEvents.collect { ev ->
+                scheduleSnapshotRefresh(90L)
+                if (AiSubsystem.CPU_PROFILES in ev.affectedSubsystems) scheduleCpuRefresh(90L)
+                if (AiSubsystem.GPU_IDLER in ev.affectedSubsystems) scheduleGpuRefresh(90L)
+                if (AiSubsystem.MEMORY_ZRAM in ev.affectedSubsystems) scheduleMemoryRefresh(110L)
+                if (AiSubsystem.WAKELOCK_POWER in ev.affectedSubsystems) scheduleWakelockRefresh(110L)
+                if (AiSubsystem.HAPTICS in ev.affectedSubsystems) scheduleVibrationRefresh(110L)
+                if (AiSubsystem.DISPLAY in ev.affectedSubsystems) scheduleDisplayRefresh(110L)
+                if (AiSubsystem.THERMAL in ev.affectedSubsystems) refreshThermal()
+                if (ev.showToast && uiVisible) {
+                    showInstantToast(
+                        phase = if (ev.workload == AiWorkloadClass.THERMAL_GUARD && !ev.isRestore) {
+                            ActionToastPhase.WARNING
+                        } else {
+                            ActionToastPhase.SUCCESS
+                        },
+                        titleAr = ev.titleAr,
+                        titleEn = ev.titleEn,
+                        detailAr = ev.detailAr,
+                        detailEn = ev.detailEn,
+                        verifiedValue = ev.badge
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
             try {
                 val ok = RootShell.probeRoot(forceReconnect = false)
                 if (ok) {
@@ -1799,6 +1825,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         ) {
             val ok = repo.setChargeBypass(suspend)
             if (ok) {
+                aiRuntime.notifyExternalChargeBypassChanged(suspend)
                 scheduleSnapshotRefresh(90L)
                 ActionOutcome(
                     phase = ActionToastPhase.SUCCESS,
@@ -3160,6 +3187,9 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         _busy.value = true
         try {
             val (applied, failed) = profileEngine.applyProfile(profile)
+            if (applied > 0) {
+                aiRuntime.notifyExternalProfileApplied(profile.id)
+            }
             scheduleCpuRefresh(90L)
             scheduleGpuRefresh(90L)
             scheduleMemoryRefresh(120L)
@@ -3396,21 +3426,58 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    fun hasUsageAccess(): Boolean = aiRuntime.hasUsageAccessPermission()
+
     fun applyAiWorkloadManually(workload: AiWorkloadClass) = runAction(
-        loadingAr = "جاري تطبيق حزمة ${workload.titleAr}…",
+        loadingAr = "جاري تفعيل حزمة ${workload.titleAr} المتكاملة…",
         loadingEn = "Applying AI pack: ${workload.titleEn}…"
     ) {
-        val summary = aiRuntime.applyWorkloadPack(workload)
+        val summary = aiRuntime.activateWorkloadManually(workload)
         scheduleCpuRefresh(90L)
         scheduleGpuRefresh(90L)
+        scheduleMemoryRefresh(110L)
+        scheduleWakelockRefresh(110L)
+        scheduleVibrationRefresh(110L)
+        scheduleDisplayRefresh(110L)
         scheduleSnapshotRefresh(90L)
         ActionOutcome(
             phase = ActionToastPhase.SUCCESS,
             titleAr = "تم تفعيل حزمة ${workload.titleAr}",
             titleEn = "AI applied: ${workload.titleEn}",
-            detailAr = summary.take(48),
-            detailEn = summary.take(48)
+            detailAr = summary.take(54),
+            detailEn = summary.take(54),
+            verifiedValue = workload.kernelName.uppercase()
         )
+    }
+
+    fun restoreAiBaselineNow() = runAction(
+        loadingAr = "جاري إيقاف التعزيز واستعادة الإعدادات الأساسية…",
+        loadingEn = "Restoring baseline across subsystems…"
+    ) {
+        val summary = aiRuntime.exitActiveBoostAndRestore()
+        scheduleCpuRefresh(90L)
+        scheduleGpuRefresh(90L)
+        scheduleMemoryRefresh(110L)
+        scheduleWakelockRefresh(110L)
+        scheduleVibrationRefresh(110L)
+        scheduleDisplayRefresh(110L)
+        scheduleSnapshotRefresh(90L)
+        if (summary != null) {
+            ActionOutcome(
+                phase = ActionToastPhase.SUCCESS,
+                titleAr = "تمت استعادة الإعدادات الأساسية",
+                titleEn = "Baseline restored",
+                detailAr = summary.take(54),
+                detailEn = summary.take(54),
+                verifiedValue = "RESTORED"
+            )
+        } else {
+            ActionOutcome(
+                phase = ActionToastPhase.WARNING,
+                titleAr = "لا يوجد تعزيز AI نشط حالياً",
+                titleEn = "No active AI boost session"
+            )
+        }
     }
 
     fun setAiAppPolicy(pkg: String, label: String, policy: AiAppPolicy) = runAction(
@@ -3495,6 +3562,8 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
                 dmesgIssues = dmesg,
                 auditEntries = RootShell.auditLog.value,
                 aiLiveState = aiLiveState.value,
+                aiConfig = aiConfig.value,
+                learnedAppsCount = aiAppMemories.value.size,
                 aiDecisions = aiDecisions.value,
                 wakelockState = wlState,
                 dozeState = dzState
@@ -3919,61 +3988,54 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun describeAiConfigDiff(prev: AiConfig, next: AiConfig): Triple<String, String, String> = when {
-        prev.enabled != next.enabled -> Triple(
-            "محرك Obsidian AI",
-            "Obsidian AI",
-            if (next.enabled) "ON" else "OFF"
-        )
-        prev.operatingMode != next.operatingMode -> Triple(
-            "وضع تشغيل AI",
-            "AI mode",
-            next.operatingMode.titleEn
-        )
-        prev.confidenceThresholdPct != next.confidenceThresholdPct -> Triple(
-            "عتبة ثقة AI",
-            "AI confidence",
-            "${next.confidenceThresholdPct}%"
-        )
-        prev.kernelSampleIntervalMs != next.kernelSampleIntervalMs -> Triple(
-            "معدل فحص AI",
-            "AI sample interval",
-            "${next.kernelSampleIntervalMs}ms"
-        )
-        prev.kernelHysteresisMs != next.kernelHysteresisMs -> Triple(
-            "زمن ثبات AI",
-            "AI hysteresis",
-            "${next.kernelHysteresisMs}ms"
-        )
-        prev.entryHoldSeconds != next.entryHoldSeconds -> Triple(
-            "تأخير دخول AI",
-            "AI entry hold",
-            "${next.entryHoldSeconds}s"
-        )
-        prev.exitRestoreSeconds != next.exitRestoreSeconds -> Triple(
-            "زمن استعادة AI",
-            "AI exit restore",
-            "${next.exitRestoreSeconds}s"
-        )
-        prev.thermalGuardEnabled != next.thermalGuardEnabled -> Triple(
-            "الحماية الحرارية التنبؤية",
-            "Thermal guard",
-            if (next.thermalGuardEnabled) "ON" else "OFF"
-        )
-        prev.lowBatteryGuardEnabled != next.lowBatteryGuardEnabled -> Triple(
-            "حماية انخفاض البطارية",
-            "Low battery guard",
-            if (next.lowBatteryGuardEnabled) "ON" else "OFF"
-        )
-        prev.lowBatteryThresholdPct != next.lowBatteryThresholdPct -> Triple(
-            "حد البطارية المنخفضة",
-            "Low battery threshold",
-            "${next.lowBatteryThresholdPct}%"
-        )
-        prev.gamingAutoBypassCharge != next.gamingAutoBypassCharge -> Triple(
-            "Bypass تلقائي للألعاب",
-            "Gaming auto-bypass",
-            if (next.gamingAutoBypassCharge) "ON" else "OFF"
-        )
+        prev.enabled != next.enabled -> Triple("محرك Obsidian AI", "Obsidian AI", if (next.enabled) "ON" else "OFF")
+        prev.operatingMode != next.operatingMode -> Triple("وضع تشغيل AI", "AI mode", next.operatingMode.titleEn)
+        prev.confidenceThresholdPct != next.confidenceThresholdPct -> Triple("عتبة ثقة AI", "AI confidence", "${next.confidenceThresholdPct}%")
+        prev.kernelSampleIntervalMs != next.kernelSampleIntervalMs -> Triple("معدل فحص AI", "AI sample interval", "${next.kernelSampleIntervalMs}ms")
+        prev.kernelHysteresisMs != next.kernelHysteresisMs -> Triple("زمن ثبات AI", "AI hysteresis", "${next.kernelHysteresisMs}ms")
+        prev.entryHoldSeconds != next.entryHoldSeconds -> Triple("تأخير دخول AI", "AI entry hold", "${next.entryHoldSeconds}s")
+        prev.exitRestoreSeconds != next.exitRestoreSeconds -> Triple("زمن استعادة AI", "AI exit restore", "${next.exitRestoreSeconds}s")
+        prev.notificationCooldownMinutes != next.notificationCooldownMinutes -> Triple("فترة تهدئة الإشعارات", "Prompt cooldown", "${next.notificationCooldownMinutes}m")
+        prev.autoRestoreOnExit != next.autoRestoreOnExit -> Triple("الاستعادة التلقائية عند الخروج", "Auto-restore on exit", if (next.autoRestoreOnExit) "ON" else "OFF")
+        prev.showQuietToastInAuto != next.showQuietToastInAuto -> Triple("تنبيه هادئ عند التبديل", "Quiet auto-switch notice", if (next.showQuietToastInAuto) "ON" else "OFF")
+        prev.syncWeightsToKernel != next.syncWeightsToKernel -> Triple("مزامنة الأوزان مع الكيرنل", "Kernel weight sync", if (next.syncWeightsToKernel) "ON" else "OFF")
+        // Gaming Pack
+        prev.gamingProfileId != next.gamingProfileId -> Triple("بروفايل الألعاب", "Gaming profile", next.gamingProfileId)
+        prev.gamingInstantBoost != next.gamingInstantBoost -> Triple("دفعة ألعاب فورية", "Gaming instant boost", if (next.gamingInstantBoost) "ON" else "OFF")
+        prev.gamingGpuNoNap != next.gamingGpuNoNap -> Triple("GPU No-Nap للألعاب", "Gaming GPU No-Nap", if (next.gamingGpuNoNap) "ON" else "OFF")
+        prev.gamingAutoBypassCharge != next.gamingAutoBypassCharge -> Triple("Bypass تلقائي للألعاب", "Gaming auto-bypass", if (next.gamingAutoBypassCharge) "ON" else "OFF")
+        prev.gamingStepDownFastCharge != next.gamingStepDownFastCharge -> Triple("تهدئة الشحن السريع بالألعاب", "Gaming cool charge", if (next.gamingStepDownFastCharge) "ON" else "OFF")
+        prev.gamingHapticsBoost != next.gamingHapticsBoost -> Triple("اهتزاز 4D للألعاب (AW8624)", "Gaming 4D haptics", if (next.gamingHapticsBoost) "ON" else "OFF")
+        prev.gamingDropCaches != next.gamingDropCaches -> Triple("تنظيف الكاش عند اللعب", "Gaming drop caches", if (next.gamingDropCaches) "ON" else "OFF")
+        prev.gamingThermalSconfig != next.gamingThermalSconfig -> Triple("حرارة Xiaomi للألعاب", "Xiaomi thermal sconfig", if (next.gamingThermalSconfig) "ON" else "OFF")
+        // Heavy Compute Pack
+        prev.computeProfileId != next.computeProfileId -> Triple("بروفايل البرمجة والمهام", "Compute profile", next.computeProfileId)
+        prev.computeZramCompact != next.computeZramCompact -> Triple("ضغط ZRAM للمهام الثقيلة", "Compute ZRAM compact", if (next.computeZramCompact) "ON" else "OFF")
+        prev.computeEnsureMglru != next.computeEnsureMglru -> Triple("MGLRU للمهام الثقيلة", "Compute MGLRU", if (next.computeEnsureMglru) "ON" else "OFF")
+        prev.computeStepDownFastCharge != next.computeStepDownFastCharge -> Triple("تهدئة الشحن أثناء المعالجة", "Compute cool charge", if (next.computeStepDownFastCharge) "ON" else "OFF")
+        // Media Pack
+        prev.mediaPackEnabled != next.mediaPackEnabled -> Triple("حزمة الفيديو والوسائط", "Media & video pack", if (next.mediaPackEnabled) "ON" else "OFF")
+        prev.mediaProfileId != next.mediaProfileId -> Triple("بروفايل الوسائط", "Media profile", next.mediaProfileId)
+        prev.mediaDcDimming != next.mediaDcDimming -> Triple("مانع الوميض DC للوسائط", "Media DC dimming", if (next.mediaDcDimming) "ON" else "OFF")
+        // Thermal Guard
+        prev.thermalGuardEnabled != next.thermalGuardEnabled -> Triple("الحماية الحرارية التنبؤية", "Thermal guard", if (next.thermalGuardEnabled) "ON" else "OFF")
+        prev.thermalTempTriggerC != next.thermalTempTriggerC -> Triple("حد حرارة الحماية", "Thermal trigger", "${next.thermalTempTriggerC.toInt()}°C")
+        prev.thermalSlopeTriggerCPerMin != next.thermalSlopeTriggerCPerMin -> Triple("معدل صعود الحرارة", "Thermal slope trigger", "+${"%.1f".format(next.thermalSlopeTriggerCPerMin)}°C/m")
+        prev.thermalPauseCharging != next.thermalPauseCharging -> Triple("إيقاف الشحن عند السخونة", "Thermal pause charge", if (next.thermalPauseCharging) "ON" else "OFF")
+        prev.thermalStepDownFastCharge != next.thermalStepDownFastCharge -> Triple("تهدئة FastChargePro عند السخونة", "Thermal FastCharge step-down", if (next.thermalStepDownFastCharge) "ON" else "OFF")
+        prev.thermalFallbackProfileId != next.thermalFallbackProfileId -> Triple("بروفايل التبريد الحراري", "Thermal fallback profile", next.thermalFallbackProfileId)
+        // Low Battery, Night Quiet & WakelockPro
+        prev.lowBatteryGuardEnabled != next.lowBatteryGuardEnabled -> Triple("حماية انخفاض البطارية", "Low battery guard", if (next.lowBatteryGuardEnabled) "ON" else "OFF")
+        prev.lowBatteryThresholdPct != next.lowBatteryThresholdPct -> Triple("حد البطارية المنخفضة", "Low battery threshold", "${next.lowBatteryThresholdPct}%")
+        prev.lowBatteryProfileId != next.lowBatteryProfileId -> Triple("بروفايل توفير البطارية", "Low battery profile", next.lowBatteryProfileId)
+        prev.lowBatteryWakelockBoost != next.lowBatteryWakelockBoost -> Triple("دمج WakelockPro عند الانخفاض", "Low battery WakelockPro", if (next.lowBatteryWakelockBoost) "ON" else "OFF")
+        prev.nightCoolCharging != next.nightCoolCharging -> Triple("الشحن الليلي البارد", "Night cool charging", if (next.nightCoolCharging) "ON" else "OFF")
+        prev.nightWakelockBoost != next.nightWakelockBoost -> Triple("حماية WakelockPro الليلية", "Night WakelockPro saver", if (next.nightWakelockBoost) "ON" else "OFF")
+        prev.nightDcDimming != next.nightDcDimming -> Triple("مانع الوميض الليلي DC", "Night DC dimming", if (next.nightDcDimming) "ON" else "OFF")
+        // Schedules
+        prev.nightQuietWindow != next.nightQuietWindow -> Triple("نافذة الهدوء الليلي", "Night Quiet schedule", if (next.nightQuietWindow.enabled) "${next.nightQuietWindow.startHour}:00-${next.nightQuietWindow.endHour}:00" else "OFF")
+        prev.workCodingWindow != next.workCodingWindow -> Triple("ساعات العمل والبرمجة", "Work/Dev schedule", if (next.workCodingWindow.enabled) "${next.workCodingWindow.startHour}:00-${next.workCodingWindow.endHour}:00" else "OFF")
+        prev.gamingPrimeWindow != next.gamingPrimeWindow -> Triple("ساعات الألعاب المسائية", "Gaming Prime schedule", if (next.gamingPrimeWindow.enabled) "${next.gamingPrimeWindow.startHour}:00-${next.gamingPrimeWindow.endHour}:00" else "OFF")
         else -> Triple("إعدادات AI", "AI setting", "")
     }
 

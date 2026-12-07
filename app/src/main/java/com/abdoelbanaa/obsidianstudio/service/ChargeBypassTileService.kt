@@ -21,7 +21,10 @@ class ChargeBypassTileService : TileService() {
         val app = application as? ObsidianApplication ?: return
         scope.launch {
             val cur = isBypassActive()
-            app.kernelRepository.setChargeBypass(!cur)
+            val nextBypass = !cur
+            if (app.kernelRepository.setChargeBypass(nextBypass)) {
+                app.aiRuntime.notifyExternalChargeBypassChanged(nextBypass)
+            }
             refreshTile()
         }
     }
