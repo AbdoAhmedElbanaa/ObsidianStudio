@@ -157,7 +157,7 @@ fun BatteryLabScreen(
             val activeTrueChg = if (ct.supported) ct.trueChargeEnabled else fcConfig.trueChargeEnabled
             val activeUsbFc = if (ct.supported) ct.usbFastCharge else fcConfig.usbFastCharge
             val activeCritC = if (ct.supported) ct.critTempC else fcConfig.critTempC
-            val activeSoftC = if (ct.supported) ct.softTempC else (fcConfig.critTempC - 1)
+            val activeSoftC = if (ct.supported) ct.softTempC else (fcConfig.critTempC - 2)
             val activeCustomFcc = if (ct.supported) ct.customFccMa else fcConfig.customFccMa
             val accentColor = when (activeMode) {
                 2 -> ObsidianPalette.Coral
@@ -166,13 +166,14 @@ fun BatteryLabScreen(
             }
             val guardColor = when (ct.guardState) {
                 "CRIT_STOP", "COLD_STOP" -> ObsidianPalette.Coral
-                "SOFT_THERM", "BYPASS" -> ObsidianPalette.Amber
+                "SOFT_THERM", "OV_CLAMP", "BYPASS" -> ObsidianPalette.Amber
                 else -> ObsidianPalette.Emerald
             }
             val guardLabel = when (ct.guardState) {
                 "SOFT_THERM" -> t("تهدئة حرارية ${activeSoftC}°C", "Soft Therm ${activeSoftC}°C")
                 "CRIT_STOP" -> t("إيقاف طوارئ ${activeCritC}°C", "Crit Stop ${activeCritC}°C")
                 "COLD_STOP" -> t("إيقاف برودة ≤0°C", "Cold Stop ≤0°C")
+                "OV_CLAMP" -> t("حماية جهد زائد (OV)", "OV Voltage Clamp")
                 "BYPASS" -> t("Bypass نشط", "Bypass Active")
                 else -> t("آمن (${activeSoftC}/${activeCritC}°C)", "Safe (${activeSoftC}/${activeCritC}°C)")
             }

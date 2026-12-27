@@ -775,8 +775,8 @@ object KernelParsers {
             trueChargeEnabled = parseKernelBool(kv["true_chg"], true),
             usbFastCharge = parseKernelBool(kv["usb_fc"], false),
             customFccMa = (kv["custom_fcc_ma"]?.toIntOrNull() ?: 0).coerceAtLeast(0),
-            softTempC = (kv["soft_temp_c"]?.toIntOrNull() ?: 48).coerceIn(43, 49),
-            critTempC = (kv["crit_temp_c"]?.toIntOrNull() ?: 49).coerceIn(44, 50),
+            softTempC = (kv["soft_temp_c"]?.toIntOrNull() ?: 45).coerceIn(42, 48),
+            critTempC = (kv["crit_temp_c"]?.toIntOrNull() ?: 47).coerceIn(44, 50),
             usbPresent = parseKernelBool(kv["usb_present"], false),
             guardState = kv["guard_state"].orEmpty().ifBlank { "OK" },
             stage = kv["stage"].orEmpty().ifBlank { "IDLE" },
@@ -800,7 +800,13 @@ object KernelParsers {
             itermMa = abs(kv["iterm_ma"]?.toIntOrNull() ?: 220),
             realType = kv["real_type"].orEmpty().ifBlank { "NONE" },
             pdVerified = parseKernelBool(kv["pd_verifed"], false),
-            ffcActive = parseKernelBool(kv["ffc_active"], false)
+            ffcActive = parseKernelBool(kv["ffc_active"], false),
+            chargeDone = parseKernelBool(kv["charge_done"], false),
+            bmsSohPct = (kv["bms_soh"]?.toIntOrNull() ?: -1).let { if (it in 1..100) it else -1 },
+            bmsResistanceMohm = (kv["bms_res_uohm"]?.toLongOrNull() ?: -1L).let { if (it > 0) (it / 1000L).toInt() else -1 },
+            ponReason = kv["pon_reason"].orEmpty(),
+            poffReason = kv["poff_reason"].orEmpty(),
+            bootType = kv["boot_type"].orEmpty()
         )
     }
 }

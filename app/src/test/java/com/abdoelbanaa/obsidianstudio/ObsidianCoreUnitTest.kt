@@ -350,13 +350,38 @@ class ObsidianCoreUnitTest {
         )
         assertTrue(cv.supported)
         assertEquals(2, cv.mode)
-        assertEquals(49, cv.softTempC)
+        assertEquals(48, cv.softTempC)
         assertEquals(50, cv.critTempC)
         assertEquals("SOFT_THERM", cv.guardState)
         assertEquals("STAGE2_TRUE_CV", cv.stage)
         assertEquals(4450, cv.effFvMv)
         assertFalse(cv.cpEnabled)
         assertEquals(220, cv.itermMa)
+
+        // Obsidian v5 OV_CLAMP, charge_done, BMS SOH/ESR, and PMIC reset reason
+        val v5 = KernelParsers.parseChargingTruthStatus(
+            listOf(
+                "mode=0",
+                "true_chg=1",
+                "guard_state=OV_CLAMP",
+                "stage=STAGE2_TRUE_CV",
+                "charge_done=1",
+                "bms_soh=75",
+                "bms_res_uohm=173000",
+                "pon_reason=0x01: Hard Reset",
+                "poff_reason=0x0002: PS_HOLD",
+                "boot_type=cold"
+            )
+        )
+        assertEquals(45, v5.softTempC)
+        assertEquals(47, v5.critTempC)
+        assertEquals("OV_CLAMP", v5.guardState)
+        assertTrue(v5.chargeDone)
+        assertEquals(75, v5.bmsSohPct)
+        assertEquals(173, v5.bmsResistanceMohm)
+        assertEquals("0x01: Hard Reset", v5.ponReason)
+        assertEquals("0x0002: PS_HOLD", v5.poffReason)
+        assertEquals("cold", v5.bootType)
 
         // Verify sysfs path constants & JSON persistence roundtrip
         assertEquals("/sys/kernel/obsidian_chg/fast_charge_mode", KernelPaths.OBSIDIAN_CHG_MODE)

@@ -285,7 +285,7 @@ fun AiSettingsScreen(
                     )
                     ToggleSettingRow(
                         title = t("تفعيل الحماية الحرارية التنبؤية (Thermal Guard)", "Enable Predictive Thermal Guard"),
-                        subtitle = t("يتدخل تلقائياً عند ارتفاع الحرارة أو تحذير obsidian_chg الحراري", "Intervenes automatically on high temp, steep slope, or obsidian_chg SOFT_THERM/CRIT_STOP"),
+                        subtitle = t("يتدخل تلقائياً عند ارتفاع الحرارة أو حماية obsidian_chg (SOFT_THERM/CRIT_STOP/OV_CLAMP)", "Intervenes automatically on high temp, steep slope, or obsidian_chg SOFT_THERM/CRIT_STOP/OV_CLAMP"),
                         checked = cfg.thermalGuardEnabled,
                         onCheckedChange = { on -> vm.updateAiConfig { it.copy(thermalGuardEnabled = on) } }
                     )

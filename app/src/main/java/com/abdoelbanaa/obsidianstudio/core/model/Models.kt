@@ -128,7 +128,7 @@ data class FastChargeConfig(
     val trueChargeEnabled: Boolean = true,  // Two-stage anti-phantom CV saturation (ON by default)
     val usbFastCharge: Boolean = false,     // PC USB SDP boost (500mA -> 1000/1500mA w/ AICL)
     val customFccMa: Int = 0,               // 0=Auto board max, else 1000..board_max_fcc_ma
-    val critTempC: Int = 49,                // Emergency stop temp (44..50C; soft = crit - 1C -> 48/49C)
+    val critTempC: Int = 47,                // Emergency stop temp (44..50C; soft = crit - 2C -> 45/47C)
     val applyOnBoot: Boolean = false,
     val hasCustomSaved: Boolean = false
 )
@@ -140,10 +140,10 @@ data class ChargingTruthTelemetry(
     val trueChargeEnabled: Boolean = true,
     val usbFastCharge: Boolean = false,
     val customFccMa: Int = 0,
-    val softTempC: Int = 48,
-    val critTempC: Int = 49,
+    val softTempC: Int = 45,
+    val critTempC: Int = 47,
     val usbPresent: Boolean = false,
-    val guardState: String = "OK",          // OK | SOFT_THERM | CRIT_STOP | COLD_STOP | BYPASS
+    val guardState: String = "OK",          // OK | SOFT_THERM | CRIT_STOP | COLD_STOP | BYPASS | OV_CLAMP
     val stage: String = "IDLE",             // IDLE | STAGE1_BULK | STAGE2_TRUE_CV
     val boardMaxFccMa: Int = 0,
     val effFccMa: Int = 0,
@@ -165,7 +165,13 @@ data class ChargingTruthTelemetry(
     val itermMa: Int = 220,
     val realType: String = "NONE",
     val pdVerified: Boolean = false,
-    val ffcActive: Boolean = false
+    val ffcActive: Boolean = false,
+    val chargeDone: Boolean = false,
+    val bmsSohPct: Int = -1,
+    val bmsResistanceMohm: Int = -1,
+    val ponReason: String = "",
+    val poffReason: String = "",
+    val bootType: String = ""
 )
 
 @Serializable

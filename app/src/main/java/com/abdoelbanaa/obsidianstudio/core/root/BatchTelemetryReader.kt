@@ -93,6 +93,12 @@ class BatchTelemetryReader {
             echo "usb_type=${'$'}V"
             echo "===OBSIDIAN_CHG==="
             [ -r /sys/kernel/obsidian_chg/status ] && cat /sys/kernel/obsidian_chg/status 2>/dev/null
+            PMIC_PON="/sys/devices/platform/soc/c440000.qcom,spmi/spmi-0/spmi0-00/c440000.qcom,spmi:qcom,pm6150@0:qcom,power-on@800"
+            [ -r "${'$'}PMIC_PON/pon_reason" ] && { rd "${'$'}PMIC_PON/pon_reason"; echo "pon_reason=${'$'}V"; }
+            [ -r "${'$'}PMIC_PON/poff_reason" ] && { rd "${'$'}PMIC_PON/poff_reason"; echo "poff_reason=${'$'}V"; }
+            [ -r "${'$'}PMIC_PON/boot_type" ] && { rd "${'$'}PMIC_PON/boot_type"; echo "boot_type=${'$'}V"; }
+            [ -r /sys/class/power_supply/bms/soh ] && { rd /sys/class/power_supply/bms/soh; echo "bms_soh=${'$'}V"; }
+            [ -r /sys/class/power_supply/bms/resistance ] && { rd /sys/class/power_supply/bms/resistance; echo "bms_res_uohm=${'$'}V"; }
             echo "===WLBLOCK==="
             if [ -d /sys/class/misc/boeffla_wakelock_blocker ]; then
                 echo "ok=1"

@@ -149,7 +149,10 @@ class ReportGenerator(
         val ct = s.chargingTruth
         if (ct.supported) {
             val modeTxt = when (ct.mode) { 2 -> "Turbo"; 1 -> "Fast"; else -> "Stock" }
-            appendLine("- **Obsidian FastChargePro (`/sys/kernel/obsidian_chg`):** Mode=`$modeTxt` | Stage=`${ct.stage}` | Guard=`${ct.guardState}` | True-Charge=`${ct.trueChargeEnabled}` | Eff FCC=`${ct.effFccMa} mA` (${ct.fccVoter}) | ICL=`${ct.effIclMa} mA` | FV=`${ct.effFvMv} mV` | CP=`${ct.cpEnabled}` | Raw/UI SOC=`${ct.rawSoc}% / ${s.batteryPct}%`")
+            appendLine("- **Obsidian FastChargePro (`/sys/kernel/obsidian_chg`):** Mode=`$modeTxt` | Stage=`${ct.stage}` | Guard=`${ct.guardState}` | True-Charge=`${ct.trueChargeEnabled}` | Done=`${ct.chargeDone}` | Eff FCC=`${ct.effFccMa} mA` (${ct.fccVoter}) | ICL=`${ct.effIclMa} mA` | FV=`${ct.effFvMv} mV` | CP=`${ct.cpEnabled}` | Raw/UI SOC=`${ct.rawSoc}% / ${s.batteryPct}%` | BMS SOH=`${ct.bmsSohPct}%` | ESR=`${ct.bmsResistanceMohm} mΩ`")
+            if (ct.ponReason.isNotBlank() || ct.poffReason.isNotBlank()) {
+                appendLine("- **PMIC Reset Reason:** Boot=`${ct.bootType.ifBlank { "unknown" }}` | PON=`${ct.ponReason.ifBlank { "N/A" }}` | POFF=`${ct.poffReason.ifBlank { "N/A" }}`")
+            }
         }
         val wl = b.wakelockState
         if (wl != null && wl.loaded) {

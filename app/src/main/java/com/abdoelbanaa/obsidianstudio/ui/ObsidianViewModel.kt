@@ -2088,7 +2088,7 @@ class ObsidianViewModel(application: Application) : AndroidViewModel(application
             detailEn = "${clamped}°C",
             optimistic = {
                 app.updateSnapshotOptimistic {
-                    it.copy(chargingTruth = it.chargingTruth.copy(critTempC = clamped, softTempC = clamped - 1))
+                    it.copy(chargingTruth = it.chargingTruth.copy(critTempC = clamped, softTempC = clamped - 2))
                 }
             }
         ) {

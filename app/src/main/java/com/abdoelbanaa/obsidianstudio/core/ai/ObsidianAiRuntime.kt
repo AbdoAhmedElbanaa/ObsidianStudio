@@ -217,7 +217,7 @@ class ObsidianAiRuntime(
                 snap.chargingTruth.usbPresent ||
                 snap.chargingSuspended
             val fastChargeMode = if (snap.chargingTruth.supported) snap.chargingTruth.mode else prefs.fastChargeConfig.value.mode
-            val fastChargeGuardActive = snap.chargingTruth.guardState in setOf("SOFT_THERM", "CRIT_STOP", "SOFT_THROTTLE", "HOT_STOP")
+            val fastChargeGuardActive = snap.chargingTruth.guardState in setOf("SOFT_THERM", "CRIT_STOP", "COLD_STOP", "OV_CLAMP", "SOFT_THROTTLE", "HOT_STOP")
             val wlActive = snap.wakelockBlockerEnabled && snap.wakelockBlockedRulesCount > 0
 
             val features = AiFeatureVector(
